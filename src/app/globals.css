@@ -1,0 +1,2091 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+
+@custom-variant dark (&:is(.dark *));
+
+/* ============================================================
+   DESIGN SYSTEM — Balad Alkheir (MUST NOT CHANGE)
+   Colors, fonts, and component styles preserved from original.
+
+   ROUND 33 — RUNTIME THEMING: the brand (teal) and gold (accent)
+   scales now live as RAW variables on :root and @theme inline maps
+   the Tailwind utilities onto them (`--color-brand-500:
+   var(--brand-500)`), so `bg-brand-*` / `text-gold-*` / etc. resolve
+   through variables that the admin's Identity → Color settings can
+   override at runtime (see src/lib/brand-colors.ts + the root
+   layout's SSR style injection + <BrandThemeApplier/>). The static
+   values below are the ORIGINAL hand-tuned palette — served
+   untouched whenever the saved colors are the defaults. Cream /
+   ink / coral remain literals: they are NOT user-customizable.
+   ============================================================ */
+
+:root {
+  /* Brand scale (raw, runtime-overridable) — original design values */
+  --brand-50: #e8f3f0;
+  --brand-100: #c6e0d9;
+  --brand-200: #8fc4b6;
+  --brand-300: #5ba892;
+  --brand-400: #2d8b6e;
+  --brand-500: #1e6b5c;
+  --brand-600: #155448;
+  --brand-700: #0f3d34;
+  --brand-800: #0a2a24;
+  --brand-900: #061a16;
+
+  /* Accent / gold scale (raw, runtime-overridable) */
+  --gold-50: #fdf8ee;
+  --gold-100: #faeed5;
+  --gold-200: #f5dba8;
+  --gold-300: #efb854;
+  --gold-400: #e89947;
+  --gold-500: #d97f3a;
+  --gold-600: #b5612d;
+  --gold-700: #8c4a23;
+}
+
+@theme inline {
+  /* shadcn/ui tokens (kept for existing components) */
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --font-sans: var(--font-tajawal);
+  --font-display: var(--font-reem-kufi);
+  /* FIX: --font-geist-mono was never defined anywhere in the app
+     (no next/font Geist_Mono import), so every `font-mono` utility
+     silently resolved to nothing and inherited the body font —
+     IP addresses, emails and code chips never rendered monospaced.
+     System monospace stack: always available, zero font downloads. */
+  --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas,
+    "Liberation Mono", "Courier New", monospace;
+  --color-sidebar-ring: var(--sidebar-ring);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar: var(--sidebar);
+  --color-chart-5: var(--chart-5);
+  --color-chart-4: var(--chart-4);
+  --color-chart-3: var(--chart-3);
+  --color-chart-2: var(--chart-2);
+  --color-chart-1: var(--chart-1);
+  --color-ring: var(--ring);
+  --color-input: var(--input);
+  --color-border: var(--border);
+  --color-destructive: var(--destructive);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-accent: var(--accent);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-muted: var(--muted);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-secondary: var(--secondary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary: var(--primary);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-popover: var(--popover);
+  --color-card-foreground: var(--card-foreground);
+  --color-card: var(--card);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+
+  /* Brand identity colors — preserved exactly from original design.
+     Cream/ink/coral stay literal (not user-themable); brand/gold
+     route through the raw :root vars so the Identity tab's color
+     settings actually recolor the whole site at runtime. */
+  --color-cream: #fbf7f1;
+  --color-cream-dark: #f4ead8;
+  --color-ink: #15201c;
+  --color-ink-soft: #5a6b65;
+
+  --color-brand-50: var(--brand-50);
+  --color-brand-100: var(--brand-100);
+  --color-brand-200: var(--brand-200);
+  --color-brand-300: var(--brand-300);
+  --color-brand-400: var(--brand-400);
+  --color-brand-500: var(--brand-500);
+  --color-brand-600: var(--brand-600);
+  --color-brand-700: var(--brand-700);
+  --color-brand-800: var(--brand-800);
+  --color-brand-900: var(--brand-900);
+
+  --color-gold-50: var(--gold-50);
+  --color-gold-100: var(--gold-100);
+  --color-gold-200: var(--gold-200);
+  --color-gold-300: var(--gold-300);
+  --color-gold-400: var(--gold-400);
+  --color-gold-500: var(--gold-500);
+  --color-gold-600: var(--gold-600);
+  --color-gold-700: var(--gold-700);
+
+  --color-coral-400: #e87054;
+  --color-coral-500: #d45d3e;
+  --color-coral-600: #b04a30;
+
+  /* Shadows follow the runtime theme (color-mix keeps the exact
+     original rgba at the default palette: brand-700 @ 15% and
+     gold-400 @ 30%). */
+  --shadow-premium: 0 20px 50px -12px color-mix(in srgb, var(--brand-700), transparent 85%);
+  --shadow-glow: 0 0 40px color-mix(in srgb, var(--gold-400), transparent 70%);
+  --shadow-deep: 0 25px 50px -12px color-mix(in srgb, var(--brand-900), transparent 60%);
+}
+
+:root {
+  --radius: 0.625rem;
+  --background: oklch(1 0 0);
+  --foreground: oklch(0.145 0 0);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.145 0 0);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.145 0 0);
+  --primary: oklch(0.205 0 0);
+  --primary-foreground: oklch(0.985 0 0);
+  --secondary: oklch(0.97 0 0);
+  --secondary-foreground: oklch(0.205 0 0);
+  --muted: oklch(0.97 0 0);
+  --muted-foreground: oklch(0.556 0 0);
+  --accent: oklch(0.97 0 0);
+  --accent-foreground: oklch(0.205 0 0);
+  --destructive: oklch(0.577 0.245 27.325);
+  --border: oklch(0.922 0 0);
+  --input: oklch(0.922 0 0);
+  --ring: oklch(0.708 0 0);
+  --chart-1: oklch(0.646 0.222 41.116);
+  --chart-2: oklch(0.6 0.118 184.704);
+  --chart-3: oklch(0.398 0.07 227.392);
+  --chart-4: oklch(0.828 0.189 84.429);
+  --chart-5: oklch(0.769 0.188 70.08);
+  --sidebar: oklch(0.985 0 0);
+  --sidebar-foreground: oklch(0.145 0 0);
+  --sidebar-primary: oklch(0.205 0 0);
+  --sidebar-primary-foreground: oklch(0.985 0 0);
+  --sidebar-accent: oklch(0.97 0 0);
+  --sidebar-accent-foreground: oklch(0.205 0 0);
+  --sidebar-border: oklch(0.922 0 0);
+  --sidebar-ring: oklch(0.708 0 0);
+}
+
+/* ============================================================
+   DARK MODE — "Balad Alkheir Night" (premium)
+   ------------------------------------------------------------
+   A deep, brand-tinted dark theme engineered for readability:
+   • Layered surfaces (page → card → elevated → input)
+   • High-contrast text tokens (ink / ink-soft / muted)
+   • Every badge, border and input used across the admin
+     dashboard gets an explicit dark counterpart — no more
+     washed-out grays or unreadable secondary text.
+   ============================================================ */
+.dark {
+  /* Brand-tinted neutral surfaces */
+  --background: oklch(0.19 0.02 170);
+  --foreground: oklch(0.94 0.005 155);
+  --card: oklch(0.225 0.022 168);
+  --card-foreground: oklch(0.94 0.005 155);
+  --popover: oklch(0.235 0.022 168);
+  --popover-foreground: oklch(0.94 0.005 155);
+  --primary: oklch(0.62 0.1 165);
+  --primary-foreground: oklch(0.985 0 0);
+  --secondary: oklch(0.28 0.02 168);
+  --secondary-foreground: oklch(0.94 0.005 155);
+  --muted: oklch(0.27 0.02 168);
+  --muted-foreground: oklch(0.72 0.015 160);
+  --accent: oklch(0.28 0.025 168);
+  --accent-foreground: oklch(0.94 0.005 155);
+  --destructive: oklch(0.704 0.191 22.216);
+  --border: oklch(0.75 0.03 165 / 18%);
+  --input: oklch(0.75 0.03 165 / 22%);
+  --ring: oklch(0.62 0.1 165);
+  --chart-1: oklch(0.696 0.17 162.48);
+  --chart-2: oklch(0.769 0.188 70.08);
+  --chart-3: oklch(0.627 0.265 303.9);
+  --chart-4: oklch(0.645 0.246 16.439);
+  --chart-5: oklch(0.55 0.14 230);
+  --sidebar: oklch(0.21 0.025 168);
+  --sidebar-foreground: oklch(0.94 0.005 155);
+  --sidebar-primary: oklch(0.62 0.1 165);
+  --sidebar-primary-foreground: oklch(0.985 0 0);
+  --sidebar-accent: oklch(0.28 0.025 168);
+  --sidebar-accent-foreground: oklch(0.94 0.005 155);
+  --sidebar-border: oklch(0.75 0.03 165 / 18%);
+  --sidebar-ring: oklch(0.62 0.1 165);
+
+  /* Brand palette — dark-mode counterparts */
+  --color-cream: #0B1E1A;
+  --color-cream-dark: #16302A;
+  --color-ink: #ECF1EE;
+  --color-ink-soft: #A9BBB4;
+
+  /* Dark surface scale */
+  --dark-surface-0: #0B1E1A; /* page background */
+  --dark-surface-1: #102521; /* cards (bg-white) */
+  --dark-surface-2: #16302A; /* elevated / hover */
+  --dark-surface-input: #0D211D; /* inputs */
+  --dark-border: rgba(143, 196, 182, 0.16);
+  --dark-border-strong: rgba(143, 196, 182, 0.28);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+    -webkit-tap-highlight-color: transparent;
+  }
+  html {
+    scroll-behavior: smooth;
+    -webkit-text-size-adjust: 100%;
+  }
+
+  /* ============================================================
+     ANCHOR SCROLL OFFSET — the site navbar is fixed (h-16 md:h-20 =
+     64/80px). Without this, scrolling to #section anchors hides the
+     section heading behind the navbar. 5rem = 80px (desktop navbar).
+     ============================================================ */
+  section[id],
+  [id="home"],
+  [id="about"],
+  [id="objectives"],
+  [id="methods"],
+  [id="gallery"],
+  [id="contact"],
+  [id="latest-blog"] {
+    scroll-margin-top: 5rem;
+  }
+
+  /* ============================================================
+     RESTORE POINTER CURSOR ON INTERACTIVE ELEMENTS
+     Tailwind v4 follows the native convention (cursor: default on
+     buttons). The admin dashboard expects the hand pointer on
+     every clickable control, so we restore it globally here.
+     ============================================================ */
+  button:not(:disabled),
+  button:not([disabled]),
+  [role="button"]:not(:disabled),
+  [role="button"]:not([disabled]),
+  [role="tab"]:not(:disabled),
+  [role="switch"]:not(:disabled),
+  [role="menuitem"]:not(:disabled),
+  [role="option"]:not(:disabled),
+  [role="checkbox"]:not(:disabled),
+  [role="radio"]:not(:disabled),
+  summary:not(:disabled),
+  label.cursor-pointer,
+  .cursor-pointer,
+  [data-slot~="select-item"]:not([data-disabled]),
+  [data-slot~="menu-item"]:not([data-disabled]) {
+    cursor: pointer;
+  }
+
+  body {
+    @apply bg-background text-foreground;
+    font-family: var(--font-tajawal), sans-serif;
+    background-color: var(--color-cream);
+    color: var(--color-ink);
+    overflow-x: hidden;
+  }
+
+  .admin-shell { background-color: #F4EAD8; }
+
+  /* ============================================================
+     PREMIUM DARK MODE — "Balad Alkheir Night"
+     ------------------------------------------------------------
+     Layered surfaces + high-contrast text + dark counterparts
+     for every badge / border / input tone used in the admin.
+     All rules use !important because they must beat the light
+     utility classes already present on the same elements.
+     ============================================================ */
+  .dark body {
+    background-color: var(--dark-surface-0);
+    color: var(--color-ink);
+  }
+  .dark .admin-shell { background-color: var(--dark-surface-0) !important; }
+
+  /* ---- Surfaces ---- */
+  .dark .bg-white { background-color: var(--dark-surface-1) !important; }
+  .dark .bg-cream { background-color: var(--dark-surface-0) !important; }
+  .dark .bg-cream\/30 { background-color: rgba(11, 30, 26, 0.3) !important; }
+  .dark .bg-cream\/40 { background-color: rgba(11, 30, 26, 0.45) !important; }
+  .dark .bg-cream\/50 { background-color: rgba(11, 30, 26, 0.55) !important; }
+  .dark .bg-cream\/60 { background-color: rgba(11, 30, 26, 0.65) !important; }
+  .dark .bg-cream\/80 { background-color: rgba(16, 37, 33, 0.85) !important; }
+  .dark .bg-cream\/90 { background-color: rgba(11, 30, 26, 0.92) !important; }
+  .dark .bg-cream-dark { background-color: var(--dark-surface-2) !important; }
+
+  /* ---- Admin scrollbar (used by topbar dropdowns + modals) ---- */
+  .admin-scrollbar {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(30, 107, 92, 0.35) transparent;
+  }
+  .admin-scrollbar::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  .admin-scrollbar::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  .admin-scrollbar::-webkit-scrollbar-thumb {
+    background: rgba(30, 107, 92, 0.35);
+    border-radius: 999px;
+  }
+  .dark .admin-scrollbar {
+    scrollbar-color: rgba(143, 196, 182, 0.35) transparent;
+  }
+  .dark .admin-scrollbar::-webkit-scrollbar-thumb {
+    background: rgba(143, 196, 182, 0.35);
+  }
+
+  /* ---- Site scrollbar (public lists: offices, long cards) ---- */
+  .nice-scrollbar {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(30, 107, 92, 0.3) transparent;
+  }
+  .nice-scrollbar::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  .nice-scrollbar::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  .nice-scrollbar::-webkit-scrollbar-thumb {
+    background: rgba(30, 107, 92, 0.3);
+    border-radius: 999px;
+  }
+  .nice-scrollbar::-webkit-scrollbar-thumb:hover {
+    background: rgba(30, 107, 92, 0.5);
+  }
+  .dark .nice-scrollbar {
+    scrollbar-color: rgba(143, 196, 182, 0.35) transparent;
+  }
+  .dark .nice-scrollbar::-webkit-scrollbar-thumb {
+    background: rgba(143, 196, 182, 0.35);
+  }
+
+  /* ============================================================
+     BRAND BOOT SPLASH — premium admin loading screen
+     (shown while the auth check runs on /admin refresh)
+     ============================================================ */
+  .brand-boot-splash {
+    color: #fbf7f1;
+    animation: bootFadeIn 0.35s ease both;
+    transition: opacity 0.3s ease;
+  }
+  /* Deep teal gradient + faint dot texture (follows the runtime
+     theme — see the ROUND 33 note at the top of this file) */
+  .brand-boot-bg {
+    background:
+      radial-gradient(circle at 20% 15%, color-mix(in srgb, var(--brand-400) 25%, transparent), transparent 45%),
+      radial-gradient(circle at 85% 85%, color-mix(in srgb, var(--gold-400) 12%, transparent), transparent 50%),
+      linear-gradient(160deg, var(--brand-800) 0%, var(--brand-900) 100%);
+  }
+  .brand-boot-bg::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background-image: radial-gradient(
+      circle,
+      rgba(251, 247, 241, 0.05) 1px,
+      transparent 1px
+    );
+    background-size: 28px 28px;
+  }
+  /* Ambient color glows (soft, slow) */
+  .brand-boot-glow {
+    filter: blur(70px);
+    opacity: 0.35;
+    animation: bootGlowDrift 9s ease-in-out infinite alternate;
+  }
+  .brand-boot-glow-a {
+    background: var(--brand-400);
+  }
+  .brand-boot-glow-b {
+    background: var(--gold-400);
+    animation-delay: -4.5s;
+  }
+  /* White disc — gentle breathing */
+  .brand-boot-disc {
+    animation: bootDisc 2.4s ease-in-out infinite;
+  }
+  .brand-boot-logo {
+    animation: bootLogoBreathe 2.4s ease-in-out infinite;
+  }
+  /* Warm halo pulsing behind the disc */
+  .brand-boot-halo {
+    background: radial-gradient(
+      circle,
+      color-mix(in srgb, var(--gold-400) 35%, transparent) 0%,
+      color-mix(in srgb, var(--gold-400) 0%, transparent) 70%
+    );
+    animation: bootHalo 2.4s ease-in-out infinite;
+  }
+  /* Gold arc orbiting the disc */
+  .brand-boot-orbit {
+    border: 1.5px solid transparent;
+    border-top-color: var(--gold-400);
+    border-end-start-color: color-mix(in srgb, var(--gold-400) 35%, transparent);
+    animation: bootSpin 1.8s linear infinite;
+  }
+  .brand-boot-orbit-dot {
+    position: absolute;
+    top: -3px;
+    left: 50%;
+    width: 6px;
+    height: 6px;
+    margin-left: -3px;
+    border-radius: 50%;
+    background: var(--gold-400);
+    box-shadow: 0 0 10px 2px color-mix(in srgb, var(--gold-400) 65%, transparent);
+  }
+  /* Brand name rises in with a soft blur clear */
+  .brand-boot-name {
+    animation: bootNameIn 0.7s cubic-bezier(0.22, 1, 0.36, 1) 0.15s both;
+  }
+  /* Progress bar sweep */
+  .brand-boot-bar {
+    background: linear-gradient(90deg, transparent, var(--gold-400), #fbf7f1, var(--gold-400), transparent);
+    background-size: 200% 100%;
+    animation: bootBar 1.4s ease-in-out infinite;
+    border-radius: 999px;
+  }
+
+  @keyframes bootFadeIn {
+    from { opacity: 0; }
+    to { opacity: 1; }
+  }
+  @keyframes bootGlowDrift {
+    from { transform: translate(0, 0) scale(1); }
+    to { transform: translate(24px, -18px) scale(1.08); }
+  }
+  @keyframes bootDisc {
+    0%, 100% { transform: scale(1); box-shadow: 0 12px 34px rgba(0, 0, 0, 0.45); }
+    50% { transform: scale(1.045); box-shadow: 0 16px 44px color-mix(in srgb, var(--gold-400) 22%, transparent); }
+  }
+  @keyframes bootLogoBreathe {
+    0%, 100% { transform: scale(1); }
+    50% { transform: scale(1.06); }
+  }
+  @keyframes bootHalo {
+    0%, 100% { transform: scale(0.92); opacity: 0.5; }
+    50% { transform: scale(1.12); opacity: 0.9; }
+  }
+  @keyframes bootSpin {
+    to { transform: rotate(360deg); }
+  }
+  @keyframes bootNameIn {
+    from { opacity: 0; transform: translateY(10px); filter: blur(4px); }
+    to { opacity: 1; transform: translateY(0); filter: blur(0); }
+  }
+  @keyframes bootBar {
+    0% { background-position: 200% 0; }
+    100% { background-position: -200% 0; }
+  }
+
+  /* ---- /security premium rotation page (round 30) ---- */
+  /* Card entrance: fade + rise with a soft blur-in. */
+  @keyframes secCardIn {
+    from { opacity: 0; transform: translateY(14px) scale(0.985); filter: blur(5px); }
+    to { opacity: 1; transform: translateY(0) scale(1); filter: blur(0); }
+  }
+  /* Emblem halo breathing — a slow, calm security pulse. */
+  @keyframes secHalo {
+    0%, 100% { transform: scale(0.9); opacity: 0.45; }
+    50% { transform: scale(1.14); opacity: 0.85; }
+  }
+  /* Success check pop — confident overshoot bounce. */
+  @keyframes secPop {
+    0% { transform: scale(0.25); opacity: 0; }
+    55% { transform: scale(1.12); opacity: 1; }
+    100% { transform: scale(1); opacity: 1; }
+  }
+  /* Ambient orb drift — very slow, barely-there movement. */
+  @keyframes secOrbDrift {
+    from { transform: translate(0, 0) scale(1); }
+    to { transform: translate(26px, -20px) scale(1.07); }
+  }
+  .sec-anim-card { animation: secCardIn 0.55s cubic-bezier(0.22, 1, 0.36, 1) both; }
+  .sec-anim-halo { animation: secHalo 3.2s ease-in-out infinite; }
+  .sec-anim-pop { animation: secPop 0.6s cubic-bezier(0.34, 1.56, 0.64, 1) both; }
+  .sec-anim-orb-a { animation: secOrbDrift 11s ease-in-out infinite alternate; }
+  .sec-anim-orb-b { animation: secOrbDrift 13s ease-in-out infinite alternate-reverse; }
+
+  /* ---- Round 31 — Pro motion layer for /security ---- */
+  /* Staggered field entrance: each form block rises in with the
+     card, offset a beat apart (premium "one by one" reveal). */
+  @keyframes secRiseIn {
+    from { opacity: 0; transform: translateY(10px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+  .sec-anim-field { animation: secRiseIn 0.5s cubic-bezier(0.22, 1, 0.36, 1) both; }
+  /* Lift variant for elements that need their transform FREE after
+     the entrance (e.g. the submit button's hover-lift) — `backwards`
+     holds only the delay state, releasing the transform on finish. */
+  .sec-anim-field-lift { animation: secRiseIn 0.5s cubic-bezier(0.22, 1, 0.36, 1) backwards; }
+
+  /* Checklist icon state-flip pop: replays (via key remount) the
+     instant a rule turns pass/fail — confident micro-affirmation. */
+  @keyframes secIconPop {
+    0% { transform: scale(0.55); }
+    60% { transform: scale(1.18); }
+    100% { transform: scale(1); }
+  }
+  .sec-anim-icon-pop { animation: secIconPop 0.34s cubic-bezier(0.34, 1.56, 0.64, 1) both; }
+
+  /* Submit shimmer: a soft light sweep across the CTA whenever it
+     becomes actionable — draws the eye without being loud. */
+  @keyframes secShimmer {
+    from { transform: translateX(-160%) skewX(-18deg); }
+    to { transform: translateX(340%) skewX(-18deg); }
+  }
+  .sec-anim-shimmer { animation: secShimmer 2.4s cubic-bezier(0.4, 0, 0.2, 1) infinite; }
+
+  /* Strong-meter glow: the 4th segment breathes emerald once the
+     password is genuinely strong. */
+  @keyframes secMeterGlow {
+    0%, 100% { box-shadow: 0 0 4px 0 rgba(16, 185, 129, 0.35); }
+    50% { box-shadow: 0 0 10px 2px rgba(16, 185, 129, 0.55); }
+  }
+  .sec-anim-meter-glow { animation: secMeterGlow 1.8s ease-in-out infinite; }
+
+  /* Accent bar flow: the brand→gold gradient slowly travels along
+     the card's top edge. */
+  @keyframes secAccentFlow {
+    from { background-position: 0% 50%; }
+    to { background-position: 200% 50%; }
+  }
+  .sec-anim-accent {
+    background-size: 200% 100%;
+    animation: secAccentFlow 6s linear infinite;
+  }
+
+  /* Live server-check pulse dot (checking state). */
+  @keyframes secPulseDot {
+    0%, 100% { opacity: 0.35; transform: scale(0.8); }
+    50% { opacity: 1; transform: scale(1.1); }
+  }
+  .sec-anim-pulse-dot { animation: secPulseDot 1.1s ease-in-out infinite; }
+
+  /* Number/badge flip on change (requirements counter). */
+  @keyframes secFlipIn {
+    0% { transform: translateY(6px) scale(0.85); opacity: 0; }
+    100% { transform: translateY(0) scale(1); opacity: 1; }
+  }
+  .sec-anim-flip { animation: secFlipIn 0.3s cubic-bezier(0.22, 1, 0.36, 1) both; }
+
+  /* Accessibility — stillness for users who need it */
+  @media (prefers-reduced-motion: reduce) {
+    .brand-boot-splash,
+    .brand-boot-glow,
+    .brand-boot-disc,
+    .brand-boot-logo,
+    .brand-boot-halo,
+    .brand-boot-orbit,
+    .brand-boot-orbit-dot,
+    .brand-boot-name,
+    .brand-boot-bar,
+    .sec-anim-card,
+    .sec-anim-halo,
+    .sec-anim-pop,
+    .sec-anim-orb-a,
+    .sec-anim-orb-b,
+    .sec-anim-field,
+    .sec-anim-field-lift,
+    .sec-anim-icon-pop,
+    .sec-anim-shimmer,
+    .sec-anim-meter-glow,
+    .sec-anim-accent,
+    .sec-anim-pulse-dot,
+    .sec-anim-flip {
+      animation: none !important;
+    }
+  }
+
+  /* ---- Brand tints ---- */
+  .dark .bg-brand-50 { background-color: rgba(45, 139, 110, 0.14) !important; }
+  .dark .bg-brand-100 { background-color: rgba(45, 139, 110, 0.2) !important; }
+  .dark .bg-gold-50 { background-color: rgba(232, 153, 71, 0.12) !important; }
+  .dark .bg-gold-100 { background-color: rgba(232, 153, 71, 0.18) !important; }
+
+  /* ---- Status badges → translucent tints with bright text ---- */
+  .dark .bg-green-50 { background-color: rgba(45, 156, 106, 0.14) !important; }
+  .dark .bg-green-100 { background-color: rgba(45, 156, 106, 0.18) !important; }
+  .dark .bg-green-200 { background-color: rgba(45, 156, 106, 0.24) !important; }
+  .dark .bg-blue-50 { background-color: rgba(96, 165, 250, 0.12) !important; }
+  .dark .bg-blue-100 { background-color: rgba(96, 165, 250, 0.18) !important; }
+  .dark .bg-red-50 { background-color: rgba(248, 113, 113, 0.14) !important; }
+  .dark .bg-red-100 { background-color: rgba(248, 113, 113, 0.18) !important; }
+  .dark .bg-amber-50 { background-color: rgba(232, 153, 71, 0.12) !important; }
+  .dark .bg-amber-100 { background-color: rgba(232, 153, 71, 0.16) !important; }
+  .dark .bg-amber-200 { background-color: rgba(232, 153, 71, 0.22) !important; }
+  .dark .bg-gray-50 { background-color: rgba(255, 255, 255, 0.05) !important; }
+  .dark .bg-gray-100 { background-color: rgba(255, 255, 255, 0.08) !important; }
+  .dark .bg-gray-200 { background-color: rgba(255, 255, 255, 0.12) !important; }
+  .dark .bg-gray-300 { background-color: rgba(255, 255, 255, 0.16) !important; }
+
+  /* ---- Text tones → bright, high-contrast counterparts ---- */
+  .dark .text-ink { color: var(--color-ink) !important; }
+  .dark .text-ink-soft { color: var(--color-ink-soft) !important; }
+  .dark .text-green-600,
+  .dark .text-green-700,
+  .dark .text-green-800 { color: #7FDDB8 !important; }
+  .dark .text-blue-600,
+  .dark .text-blue-700 { color: #93C5FD !important; }
+  .dark .text-red-600,
+  .dark .text-red-700 { color: #FCA5A5 !important; }
+  .dark .text-amber-700,
+  .dark .text-amber-900 { color: #FBD9A8 !important; }
+  .dark .text-gray-500,
+  .dark .text-gray-600 { color: #B7C3BF !important; }
+  .dark .text-gray-400 { color: #9DA9A5 !important; }
+  .dark .text-gray-300 { color: #C7D1CE !important; }
+  .dark .text-brand-600,
+  .dark .text-brand-700 { color: #8FD8C2 !important; }
+  .dark .text-gold-600,
+  .dark .text-gold-700 { color: #F2C285 !important; }
+  .dark .text-coral-600 { color: #F5A08D !important; }
+
+  /* ---- Borders → translucent brand-tinted ---- */
+  .dark .border-brand-50 { border-color: var(--dark-border) !important; }
+  .dark .border-brand-100 { border-color: var(--dark-border) !important; }
+  .dark .border-brand-200 { border-color: var(--dark-border-strong) !important; }
+  .dark .border-brand-300,
+  .dark .border-brand-400 { border-color: rgba(91, 168, 146, 0.45) !important; }
+  .dark .border-gold-200 { border-color: rgba(239, 184, 84, 0.28) !important; }
+  .dark .border-gold-400 { border-color: rgba(239, 184, 84, 0.4) !important; }
+  .dark .border-green-200,
+  .dark .border-green-300 { border-color: rgba(45, 156, 106, 0.4) !important; }
+  .dark .border-red-200 { border-color: rgba(248, 113, 113, 0.35) !important; }
+  .dark .border-gray-200 { border-color: rgba(255, 255, 255, 0.12) !important; }
+  .dark .border-cream-dark { border-color: rgba(255, 255, 255, 0.1) !important; }
+  .dark .border-amber-300 { border-color: rgba(232, 153, 71, 0.4) !important; }
+
+  /* ---- Forms ---- */
+  .dark .form-input {
+    background-color: var(--dark-surface-input) !important;
+    border-color: var(--dark-border-strong) !important;
+    color: var(--color-ink) !important;
+  }
+  .dark .form-input:focus {
+    border-color: rgba(91, 168, 146, 0.7) !important;
+    box-shadow: 0 0 0 4px rgba(45, 139, 110, 0.18) !important;
+  }
+  .dark .form-input::placeholder { color: #7E8F89 !important; }
+  .dark select option {
+    background-color: var(--dark-surface-1) !important;
+    color: var(--color-ink) !important;
+  }
+
+  /* ---- Misc premium touches ---- */
+  .dark .skeleton-box {
+    background: linear-gradient(90deg, #102521 25%, #16302A 50%, #102521 75%);
+    background-size: 200% 100%;
+  }
+  .dark ::-webkit-scrollbar-track { background: #0B1E1A; }
+  .dark ::-webkit-scrollbar-thumb {
+    background: linear-gradient(to bottom, #2d8b6e, #155448);
+  }
+  .dark ::selection { background: #2d8b6e; color: white; }
+
+  /* ---- Sonner toasts in dark mode ---- */
+  .dark [data-sonner-toast] {
+    --normal-bg: #102521;
+    --normal-text: #ECF1EE;
+    --normal-border: rgba(143, 196, 182, 0.22);
+    --gray-bg: rgba(255, 255, 255, 0.08);
+    --gray-text: #ECF1EE;
+    --gray-border: rgba(255, 255, 255, 0.14);
+    color-scheme: light;
+  }
+  .dark [data-sonner-toast] [data-description] {
+    color: rgba(236, 241, 238, 0.75);
+  }
+  /* Custom scrollbar — preserved from original */
+  ::-webkit-scrollbar {
+    width: 8px;
+  }
+  ::-webkit-scrollbar-track {
+    background: var(--color-cream-dark);
+  }
+  ::-webkit-scrollbar-thumb {
+    background: linear-gradient(to bottom, #1e6b5c, #155448);
+    border-radius: 4px;
+  }
+  ::selection {
+    background: #2d8b6e;
+    color: white;
+  }
+}
+
+/* ============================================================
+   COMPONENT CLASSES — preserved from original design
+   ============================================================ */
+
+@layer components {
+  .font-display {
+    font-family: var(--font-reem-kufi), sans-serif;
+  }
+
+  /* ============================================================
+     PREMIUM SKELETON SHIMMER — fast, layered, reduced-motion safe
+     Two stacked layers:
+       1. A soft breathing base (opacity pulse) for depth
+       2. A bright diagonal highlight sweeping across (1.2s)
+     The result reads as "loading" at a glance, stays calm on the
+     eyes, and animates ~25% faster than the old flat shimmer.
+     ============================================================ */
+  .skeleton-box {
+    position: relative;
+    overflow: hidden;
+    background-color: #ece5da;
+    background-image: linear-gradient(
+      100deg,
+      #ece5da 0%,
+      #ece5da 32%,
+      #f7f2ea 46%,
+      #fffdf9 50%,
+      #f7f2ea 54%,
+      #ece5da 68%,
+      #ece5da 100%
+    );
+    background-size: 250% 100%;
+    background-repeat: no-repeat;
+    animation: shimmer 1.2s ease-in-out infinite;
+    /* Faint inner edge so blocks hold their shape on white cards */
+    box-shadow: inset 0 0 0 1px rgba(26, 58, 51, 0.04);
+  }
+  @keyframes shimmer {
+    0% {
+      background-position: 160% 0;
+    }
+    100% {
+      background-position: -60% 0;
+    }
+  }
+
+  /* Staggered entrance for skeleton GROUPS: children fade/slide in
+     one-by-one (40ms apart) so lists never pop in as a block. */
+  .skeleton-stagger > * {
+    animation: skeletonIn 0.45s cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+  .skeleton-stagger > *:nth-child(1) { animation-delay: 0ms; }
+  .skeleton-stagger > *:nth-child(2) { animation-delay: 40ms; }
+  .skeleton-stagger > *:nth-child(3) { animation-delay: 80ms; }
+  .skeleton-stagger > *:nth-child(4) { animation-delay: 120ms; }
+  .skeleton-stagger > *:nth-child(5) { animation-delay: 160ms; }
+  .skeleton-stagger > *:nth-child(6) { animation-delay: 200ms; }
+  .skeleton-stagger > *:nth-child(7) { animation-delay: 240ms; }
+  .skeleton-stagger > *:nth-child(8) { animation-delay: 280ms; }
+  .skeleton-stagger > *:nth-child(n + 9) { animation-delay: 320ms; }
+  @keyframes skeletonIn {
+    from {
+      opacity: 0;
+      transform: translateY(10px) scale(0.985);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+    }
+  }
+
+  /* Accessibility: honor reduced motion — a static placeholder is
+     clearer (and safer) than movement for those users. */
+  @media (prefers-reduced-motion: reduce) {
+    .skeleton-box {
+      animation: none;
+      background-image: none;
+      background-color: #ece5da;
+    }
+    .skeleton-stagger > * {
+      animation: none;
+    }
+  }
+
+  /* ============================================================
+     PREMIUM UNIFIED STAT CARDS (v2)
+     One design system for every statistics card in the panel
+     (see components/shared/stat-card.tsx):
+       • .stat-card      — hover sheen sweep (physical transform,
+                           reads well in both LTR and RTL)
+       • .stat-card-in   — entrance: gentle rise + scale
+       • .stat-stagger   — grid wrapper; children cascade 45ms apart
+     All movement is disabled under prefers-reduced-motion.
+     ============================================================ */
+  .stat-card::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background: linear-gradient(
+      115deg,
+      transparent 32%,
+      rgba(255, 255, 255, 0.55) 50%,
+      transparent 68%
+    );
+    transform: translateX(-160%) skewX(-12deg);
+    transition: transform 0.8s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .stat-card:hover::before {
+    transform: translateX(160%) skewX(-12deg);
+  }
+
+  @keyframes statCardIn {
+    from {
+      opacity: 0;
+      transform: translateY(10px) scale(0.97);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+    }
+  }
+  .stat-card-in,
+  .stat-stagger > * {
+    animation: statCardIn 0.5s cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+  .stat-stagger > *:nth-child(1) { animation-delay: 0ms; }
+  .stat-stagger > *:nth-child(2) { animation-delay: 45ms; }
+  .stat-stagger > *:nth-child(3) { animation-delay: 90ms; }
+  .stat-stagger > *:nth-child(4) { animation-delay: 135ms; }
+  .stat-stagger > *:nth-child(5) { animation-delay: 180ms; }
+  .stat-stagger > *:nth-child(6) { animation-delay: 225ms; }
+  .stat-stagger > *:nth-child(7) { animation-delay: 270ms; }
+  .stat-stagger > *:nth-child(8) { animation-delay: 315ms; }
+  .stat-stagger > *:nth-child(n + 9) { animation-delay: 360ms; }
+
+  @media (prefers-reduced-motion: reduce) {
+    .stat-card::before {
+      display: none;
+    }
+    .stat-card-in,
+    .stat-stagger > * {
+      animation: none;
+    }
+  }
+
+  /* Decorative patterns */
+  .pattern-dots {
+    background-image: radial-gradient(
+      circle,
+      rgba(232, 153, 71, 0.2) 1.5px,
+      transparent 1.5px
+    );
+    background-size: 24px 24px;
+  }
+  .pattern-grid-dark {
+    background-image: linear-gradient(
+        rgba(255, 255, 255, 0.03) 1px,
+        transparent 1px
+      ),
+      linear-gradient(90deg, rgba(255, 255, 255, 0.03) 1px, transparent 1px);
+    background-size: 40px 40px;
+  }
+
+  /* Animations */
+  @keyframes drift {
+    0%,
+    100% {
+      transform: translate(0, 0);
+    }
+    25% {
+      transform: translate(30px, -20px);
+    }
+    50% {
+      transform: translate(-10px, -40px);
+    }
+    75% {
+      transform: translate(-30px, -10px);
+    }
+  }
+  @keyframes fadeInUp {
+    from {
+      opacity: 0;
+      transform: translateY(30px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+  /* Task 26 — Job A: tab-panel transition for the donate methods
+     tabbed interface (fade + slight slide). The `key` on the
+     panel wrapper forces a re-mount per tab so the animation
+     re-plays cleanly on every switch. */
+  @keyframes methodsFade {
+    from {
+      opacity: 0;
+      transform: translateY(8px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+  .animate-methods-fade {
+    animation: methodsFade 0.32s ease-out both;
+  }
+  @keyframes pulseScale {
+    0%,
+    100% {
+      transform: scale(1);
+      opacity: 0.9;
+    }
+    50% {
+      transform: scale(1.05);
+      opacity: 1;
+    }
+  }
+  @keyframes loading {
+    0% {
+      transform: translateX(-100%);
+    }
+    100% {
+      transform: translateX(350%);
+    }
+  }
+
+  .animate-drift {
+    animation: drift 25s ease-in-out infinite;
+  }
+  .hero-text-1 {
+    animation: fadeInUp 0.8s ease 0.2s both;
+  }
+  .hero-text-2 {
+    animation: fadeInUp 0.8s ease 0.4s both;
+  }
+  .hero-text-3 {
+    animation: fadeInUp 0.8s ease 0.6s both;
+  }
+  .hero-text-4 {
+    animation: fadeInUp 0.8s ease 0.8s both;
+  }
+  .hero-text-5 {
+    animation: fadeInUp 0.8s ease 1s both;
+  }
+
+  /* Reveal on scroll */
+  .reveal {
+    opacity: 0;
+    transform: translateY(40px);
+    transition: opacity 0.8s ease, transform 0.8s ease;
+  }
+  .reveal.active {
+    opacity: 1;
+    transform: translateY(0);
+  }
+
+  /* Premium card */
+  .card-premium {
+    background: rgba(255, 255, 255, 0.8);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    border: 1px solid rgba(255, 255, 255, 0.6);
+    transition: all 0.4s cubic-bezier(0.4, 0, 0.2, 1);
+  }
+  .card-premium:hover {
+    transform: translateY(-10px);
+    background: rgba(255, 255, 255, 1);
+    box-shadow: 0 25px 50px -12px rgba(15, 61, 52, 0.2);
+    border-color: rgba(232, 153, 71, 0.3);
+  }
+
+  /* Gallery item */
+  .gallery-item {
+    overflow: hidden;
+    position: relative;
+    cursor: pointer;
+  }
+  .gallery-item img {
+    transition: transform 0.8s cubic-bezier(0.4, 0, 0.2, 1);
+  }
+  .gallery-item:hover img {
+    transform: scale(1.12);
+  }
+  .gallery-item .overlay {
+    opacity: 0;
+    transition: opacity 0.4s ease;
+    background: linear-gradient(
+      to top,
+      rgba(6, 26, 22, 0.95) 0%,
+      rgba(6, 26, 22, 0.4) 50%,
+      transparent 100%
+    );
+  }
+  .gallery-item:hover .overlay {
+    opacity: 1;
+  }
+  .gallery-item .overlay-content {
+    transform: translateY(20px);
+    transition: transform 0.4s ease;
+  }
+  .gallery-item:hover .overlay-content {
+    transform: translateY(0);
+  }
+
+  /* Hero overlay */
+  .hero-overlay {
+    background: linear-gradient(
+      135deg,
+      rgba(6, 26, 22, 0.92) 0%,
+      rgba(15, 61, 52, 0.75) 40%,
+      rgba(217, 127, 58, 0.4) 100%
+    );
+  }
+  .shape-blob {
+    border-radius: 50%;
+    filter: blur(80px);
+    opacity: 0.4;
+  }
+
+  /* Number badge */
+  .number-badge {
+    background: linear-gradient(135deg, #1e6b5c 0%, #2d8b6e 100%);
+    color: white;
+    width: 52px;
+    height: 52px;
+    border-radius: 16px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-family: var(--font-reem-kufi), sans-serif;
+    font-weight: 700;
+    font-size: 1.25rem;
+    box-shadow: 0 10px 20px -5px rgba(30, 107, 92, 0.4);
+    transition: all 0.3s ease;
+  }
+
+  /* Buttons */
+  .btn-primary {
+    background: linear-gradient(135deg, #1e6b5c 0%, #2d8b6e 100%);
+    color: white;
+    padding: 16px 32px;
+    border-radius: 14px;
+    font-weight: 700;
+    transition: all 0.3s ease;
+    box-shadow: 0 10px 25px -8px rgba(30, 107, 92, 0.5);
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    cursor: pointer;
+    border: none;
+    font-size: 1rem;
+  }
+  .btn-primary:hover {
+    transform: translateY(-3px);
+    box-shadow: 0 15px 30px -8px rgba(30, 107, 92, 0.6);
+  }
+  .btn-gold {
+    background: linear-gradient(135deg, #e89947 0%, #d97f3a 100%);
+    color: white;
+    padding: 16px 32px;
+    border-radius: 14px;
+    font-weight: 700;
+    transition: all 0.3s ease;
+    box-shadow: 0 10px 25px -8px rgba(232, 153, 71, 0.5);
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    cursor: pointer;
+    border: none;
+    font-size: 1rem;
+  }
+  .btn-gold:hover {
+    transform: translateY(-3px);
+    box-shadow: 0 15px 30px -8px rgba(232, 153, 71, 0.6);
+  }
+  .btn-secondary {
+    background: transparent;
+    color: #1e6b5c;
+    padding: 16px 32px;
+    border-radius: 14px;
+    font-weight: 700;
+    transition: all 0.3s ease;
+    border: 2px solid #1e6b5c;
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    cursor: pointer;
+    font-size: 1rem;
+  }
+  .btn-secondary:hover {
+    background: #1e6b5c;
+    color: white;
+    transform: translateY(-3px);
+  }
+
+  /* Mobile menu */
+  .mobile-menu {
+    transform: translateX(100%);
+    transition: transform 0.5s cubic-bezier(0.4, 0, 0.2, 1);
+    background: #0a2a24;
+    z-index: 100;
+  }
+  [dir="ltr"] .mobile-menu {
+    /* LTR FIX: the panel is anchored right-0; translating -100% from
+       there left it partially INSIDE the viewport on 640-1023px
+       screens (visible dark drawer while "closed"). Anchor it to the
+       left edge instead so -100% moves it fully off-screen — the
+       open state (translateX(0)) renders exactly as before. */
+    right: auto;
+    left: 0;
+    transform: translateX(-100%);
+  }
+  .mobile-menu.open {
+    transform: translateX(0);
+  }
+  .mobile-link {
+    color: #ffffff;
+    font-family: var(--font-reem-kufi), sans-serif;
+    font-size: 1.5rem;
+    font-weight: 600;
+    padding: 1.25rem 0;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    display: flex;
+    align-items: center;
+    gap: 1rem;
+    transition: all 0.3s ease;
+  }
+  .mobile-link:hover {
+    color: #efb854;
+    padding-inline-start: 1rem;
+  }
+  .mobile-link i {
+    color: #efb854;
+    width: 24px;
+    text-align: center;
+  }
+
+  /* Section tag */
+  .section-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    background: rgba(30, 107, 92, 0.08);
+    color: #1e6b5c;
+    padding: 8px 16px;
+    border-radius: 100px;
+    font-size: 0.875rem;
+    font-weight: 600;
+    margin-bottom: 16px;
+    border: 1px solid rgba(30, 107, 92, 0.1);
+  }
+
+  /* Filter buttons */
+  .filter-btn.active {
+    background: linear-gradient(135deg, #1e6b5c 0%, #2d8b6e 100%);
+    color: white;
+    border-color: transparent;
+    box-shadow: 0 8px 15px -5px rgba(30, 107, 92, 0.4);
+  }
+
+  /* Form inputs */
+  .form-input {
+    width: 100%;
+    padding: 14px 18px;
+    border: 2px solid #e8f3f0;
+    border-radius: 12px;
+    background: #fbf7f1;
+    font-family: var(--font-tajawal), sans-serif;
+    font-size: 1rem;
+    color: #15201c;
+    transition: all 0.3s ease;
+  }
+  .form-input:focus {
+    outline: none;
+    border-color: #2d8b6e;
+    box-shadow: 0 0 0 4px rgba(45, 139, 110, 0.1);
+  }
+
+  /* (donate-popup CSS removed — donations are now a real /donate page) */
+
+  /* Copy button */
+  .copy-btn {
+    width: 32px;
+    height: 32px;
+    min-width: 32px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(30, 107, 92, 0.1);
+    color: #1e6b5c;
+    border-radius: 8px;
+    transition: all 0.3s ease;
+    border: none;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  .copy-btn:hover {
+    background: #1e6b5c;
+    color: white;
+    transform: scale(1.1);
+  }
+  .copy-btn.copied {
+    background: #2d8b6e;
+    color: white;
+  }
+
+  /* Account rows */
+  .account-row {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 10px 12px;
+    background: #ffffff;
+    border-radius: 10px;
+    border: 1px solid #e8f3f0;
+  }
+  .account-row-sm {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .account-label {
+    font-size: 0.75rem;
+    font-weight: 600;
+    color: #5a6b65;
+    white-space: nowrap;
+  }
+  .account-value {
+    font-weight: 700;
+    color: #15201c;
+    font-size: 0.875rem;
+    letter-spacing: 0.02em;
+  }
+  .account-value-ltr {
+    text-align: left;
+    direction: ltr;
+  }
+
+  /* Media center items */
+  .media-item {
+    position: relative;
+    overflow: hidden;
+    border-radius: 16px;
+    cursor: pointer;
+    transition: transform 0.3s ease;
+  }
+  .media-item:hover {
+    transform: translateY(-5px);
+  }
+  .media-item img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    transition: transform 0.5s ease;
+  }
+  .media-item:hover img {
+    transform: scale(1.1);
+  }
+  .media-play-icon {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    width: 60px;
+    height: 60px;
+    background: rgba(255, 255, 255, 0.9);
+    border-radius: 50%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #1e6b5c;
+    font-size: 1.5rem;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
+    transition: all 0.3s ease;
+  }
+  .media-item:hover .media-play-icon {
+    background: #e89947;
+    color: white;
+    transform: translate(-50%, -50%) scale(1.1);
+  }
+  .media-type-badge {
+    position: absolute;
+    top: 12px;
+    inset-inline-end: 12px;
+    padding: 4px 10px;
+    border-radius: 8px;
+    font-size: 0.75rem;
+    font-weight: 600;
+    backdrop-filter: blur(4px);
+  }
+  .badge-photo {
+    background: rgba(30, 107, 92, 0.8);
+    color: white;
+  }
+  .badge-video {
+    background: rgba(232, 153, 71, 0.8);
+    color: white;
+  }
+
+  /* Lightbox */
+  .lightbox {
+    position: fixed;
+    inset: 0;
+    z-index: 200;
+    background: rgba(6, 26, 22, 0.95);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 2rem;
+    opacity: 0;
+    visibility: hidden;
+    transition: all 0.3s ease;
+  }
+  .lightbox.active {
+    opacity: 1;
+    visibility: visible;
+  }
+  .lightbox-content {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 1rem;
+    max-width: min(92vw, 68rem);
+    max-height: 90vh;
+  }
+  /* Slim elegant scrollbar for the lightbox description panel */
+  .lightbox-scroll {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255, 255, 255, 0.25) transparent;
+  }
+  .lightbox-scroll::-webkit-scrollbar {
+    width: 5px;
+  }
+  .lightbox-scroll::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  .lightbox-scroll::-webkit-scrollbar-thumb {
+    background: rgba(255, 255, 255, 0.25);
+    border-radius: 999px;
+  }
+  .lightbox-close {
+    position: absolute;
+    top: -40px;
+    inset-inline-start: 0;
+    color: white;
+    background: rgba(255, 255, 255, 0.1);
+    width: 36px;
+    height: 36px;
+    border-radius: 8px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: background 0.3s;
+  }
+  .lightbox-close:hover {
+    background: rgba(232, 153, 71, 0.8);
+  }
+
+  /* Back to top */
+  .back-to-top {
+    opacity: 0;
+    pointer-events: none;
+    transition: all 0.3s ease;
+    transform: translateY(20px);
+  }
+  .back-to-top.visible {
+    opacity: 1;
+    pointer-events: auto;
+    transform: translateY(0);
+  }
+
+  /* Preloader */
+  .preloader {
+    position: fixed;
+    inset: 0;
+    z-index: 99999;
+    background: #fbf7f1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-direction: column;
+    transition: opacity 0.5s ease, visibility 0.5s ease;
+  }
+  .preloader.hidden {
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+  }
+  .loader-logo {
+    width: 80px;
+    height: 80px;
+    object-fit: contain;
+    border-radius: 50%;
+    background: #fff;
+    padding: 8px;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.05);
+    animation: pulseScale 1.5s ease-in-out infinite;
+  }
+  .loader-text {
+    color: #1e6b5c;
+    font-weight: bold;
+    font-size: 1.25rem;
+    margin-top: 16px;
+  }
+  .loader-bar {
+    width: 160px;
+    height: 4px;
+    background: #e8f3f0;
+    border-radius: 4px;
+    overflow: hidden;
+    margin-top: 24px;
+  }
+  .loader-bar::after {
+    content: "";
+    display: block;
+    width: 40%;
+    height: 100%;
+    background: #1e6b5c;
+    animation: loading 1.5s ease-in-out infinite;
+    border-radius: 4px;
+  }
+
+  /* Glitch text for error pages */
+  .glitch-text {
+    font-size: clamp(6rem, 20vw, 12rem);
+    font-weight: 900;
+    line-height: 1;
+    background: linear-gradient(135deg, #e89947 0%, #d45d3e 100%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    -webkit-text-fill-color: transparent;
+    text-shadow: 0 0 40px rgba(232, 153, 71, 0.3);
+  }
+
+  /* Error page social icons */
+  .social-icon {
+    width: 48px;
+    height: 48px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    border-radius: 12px;
+    color: #fbf7f1;
+    font-size: 1.25rem;
+    transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+    text-decoration: none;
+  }
+  .social-icon:hover {
+    background: linear-gradient(135deg, #e89947 0%, #d97f3a 100%);
+    border-color: transparent;
+    color: #fff;
+    transform: translateY(-5px) scale(1.05);
+    box-shadow: 0 10px 20px -5px rgba(232, 153, 71, 0.4);
+  }
+
+  /* Toast */
+  .toast-fixed {
+    position: fixed;
+    top: 6rem;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 200;
+    transition: opacity 0.3s ease;
+  }
+}
+
+/* Responsive account row */
+@media (min-width: 640px) {
+  .account-row {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+}
+
+/* Respect reduced motion */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* ===== Premium Login Animations (Task 2-a) ===== */
+/* Admin login redesign — pure CSS motion, no animation libraries.
+   RTL-safe: entrance / float / shake effects animate the independent
+   `translate` / `scale` / `rotate` properties so they never clobber
+   Tailwind transforms or hover lifts; sweeping sheens flip direction
+   via [dir="rtl"]. All keyframes + utilities live below and are used
+   exclusively by src/app/admin/login/page.tsx. */
+
+/* ---------- Deep teal backdrop ---------- */
+.login-bg {
+  background:
+    radial-gradient(
+      ellipse 120% 85% at 50% -20%,
+      rgba(15, 61, 52, 0.9) 0%,
+      rgba(15, 61, 52, 0) 55%
+    ),
+    linear-gradient(160deg, #0a2a24 0%, #061a16 55%, #04120f 100%);
+}
+
+/* Slow-drifting dark grid (loops seamlessly: 3x40px / 2x40px) */
+.login-grid-drift {
+  animation: loginGridPan 90s linear infinite;
+}
+@keyframes loginGridPan {
+  from {
+    background-position: 0 0;
+  }
+  to {
+    background-position: 120px 80px;
+  }
+}
+
+/* Gold dot pattern, masked so it fades out toward the edges */
+.login-dots-mask {
+  -webkit-mask-image: radial-gradient(
+    ellipse 75% 65% at 50% 38%,
+    #000 25%,
+    transparent 72%
+  );
+  mask-image: radial-gradient(
+    ellipse 75% 65% at 50% 38%,
+    #000 25%,
+    transparent 72%
+  );
+}
+
+/* Depth vignette to frame the composition */
+.login-vignette {
+  background:
+    radial-gradient(
+      ellipse 70% 55% at 78% 16%,
+      rgba(45, 139, 110, 0.16),
+      transparent 62%
+    ),
+    radial-gradient(
+      ellipse 55% 45% at 16% 88%,
+      rgba(232, 153, 71, 0.12),
+      transparent 60%
+    ),
+    linear-gradient(
+      to bottom,
+      rgba(4, 18, 15, 0.35),
+      transparent 32%,
+      rgba(4, 18, 15, 0.45)
+    );
+}
+
+/* ---------- Floating brand orbs ---------- */
+.login-orb {
+  position: absolute;
+  border-radius: 9999px;
+  filter: blur(70px);
+  will-change: transform;
+  pointer-events: none;
+}
+.login-orb-a {
+  width: 36rem;
+  height: 36rem;
+  top: -9rem;
+  inset-inline-start: -11rem;
+  background: radial-gradient(
+    circle,
+    rgba(45, 139, 110, 0.55) 0%,
+    rgba(30, 107, 92, 0.18) 55%,
+    transparent 75%
+  );
+  animation: loginOrbA 30s ease-in-out infinite;
+}
+.login-orb-b {
+  width: 32rem;
+  height: 32rem;
+  bottom: -9rem;
+  inset-inline-end: -9rem;
+  background: radial-gradient(
+    circle,
+    rgba(232, 153, 71, 0.45) 0%,
+    rgba(217, 127, 58, 0.14) 55%,
+    transparent 75%
+  );
+  animation: loginOrbB 36s ease-in-out infinite;
+}
+@keyframes loginOrbA {
+  0%,
+  100% {
+    transform: translate(0, 0) scale(1);
+  }
+  50% {
+    transform: translate(2rem, -2.5rem) scale(1.06);
+  }
+}
+@keyframes loginOrbB {
+  0%,
+  100% {
+    transform: translate(0, 0) scale(1);
+  }
+  50% {
+    transform: translate(-2rem, 2rem) scale(1.05);
+  }
+}
+
+/* ---------- Rotating dashed rings + floating micro shapes ---------- */
+.login-ring {
+  position: absolute;
+  border-radius: 9999px;
+  border: 1px dashed rgba(255, 255, 255, 0.12);
+  pointer-events: none;
+}
+.login-ring-1 {
+  width: 30rem;
+  height: 30rem;
+  top: -7rem;
+  inset-inline-end: -7rem;
+  animation: loginSpinSlow 70s linear infinite;
+}
+@keyframes loginSpinSlow {
+  to {
+    transform: rotate(1turn);
+  }
+}
+
+/* ---------- Entrances (card, panel, staggered children) ---------- */
+.login-card-enter {
+  animation: loginCardIn 0.8s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@keyframes loginCardIn {
+  from {
+    opacity: 0;
+    translate: 0 48px;
+    scale: 0.96;
+  }
+  to {
+    opacity: 1;
+    translate: 0 0;
+    scale: 1;
+  }
+}
+
+.login-side-in {
+  animation: loginSideIn 0.7s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@keyframes loginSideIn {
+  from {
+    opacity: 0;
+    translate: 0 26px;
+  }
+  to {
+    opacity: 1;
+    translate: 0 0;
+  }
+}
+
+.login-item {
+  animation: loginItemIn 0.55s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.login-d-1 {
+  animation-delay: 0.12s;
+}
+.login-d-2 {
+  animation-delay: 0.22s;
+}
+.login-d-3 {
+  animation-delay: 0.32s;
+}
+.login-d-4 {
+  animation-delay: 0.42s;
+}
+.login-d-5 {
+  animation-delay: 0.52s;
+}
+.login-d-6 {
+  animation-delay: 0.62s;
+}
+.login-d-7 {
+  animation-delay: 0.72s;
+}
+@keyframes loginItemIn {
+  from {
+    opacity: 0;
+    translate: 0 18px;
+  }
+  to {
+    opacity: 1;
+    translate: 0 0;
+  }
+}
+
+/* ---------- Card treatment ---------- */
+/* Ambient glow behind the card */
+.login-halo {
+  position: absolute;
+  top: 10%;
+  bottom: 10%;
+  inset-inline: 6%;
+  filter: blur(52px);
+  pointer-events: none;
+  background:
+    radial-gradient(
+      ellipse 70% 55% at 50% 32%,
+      rgba(45, 139, 110, 0.4),
+      transparent 65%
+    ),
+    radial-gradient(
+      ellipse 55% 45% at 62% 78%,
+      rgba(232, 153, 71, 0.2),
+      transparent 62%
+    );
+  animation: loginHaloPulse 9s ease-in-out infinite;
+}
+@keyframes loginHaloPulse {
+  0%,
+  100% {
+    opacity: 0.7;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+/* Layered premium shadow (soft depth + hairline rim + teal glow) */
+.login-card {
+  box-shadow:
+    0 30px 70px -18px rgba(3, 14, 11, 0.6),
+    0 0 0 1px rgba(255, 255, 255, 0.07),
+    0 0 90px -25px rgba(45, 139, 110, 0.35);
+}
+
+/* Animated gold accent line along the top edge of the card */
+.login-card-line {
+  position: absolute;
+  top: 0;
+  inset-inline: 0;
+  height: 3px;
+  border-radius: 9999px;
+  background: linear-gradient(
+    90deg,
+    rgba(232, 153, 71, 0),
+    #e89947 25%,
+    #efb854 50%,
+    #e89947 75%,
+    rgba(232, 153, 71, 0)
+  );
+  background-size: 200% 100%;
+  animation: loginLinePan 12s linear infinite;
+}
+@keyframes loginLinePan {
+  from {
+    background-position: 200% 0;
+  }
+  to {
+    background-position: -200% 0;
+  }
+}
+
+/* ---------- Animated logo / shield treatment ---------- */
+/* Soft gold ring around the logo tile — a single calm breath */
+.login-logo-ring {
+  animation: loginPulseRing 6s ease-in-out infinite;
+}
+@keyframes loginPulseRing {
+  0%,
+  100% {
+    box-shadow:
+      0 0 0 0 rgba(232, 153, 71, 0.28),
+      0 8px 24px rgba(6, 26, 22, 0.15);
+  }
+  50% {
+    box-shadow:
+      0 0 0 9px rgba(232, 153, 71, 0),
+      0 10px 28px rgba(6, 26, 22, 0.18);
+  }
+}
+/* ---------- Premium typography ---------- */
+/* Gold gradient text: darker tones for the cream card title, lighter
+   tones (.login-gold-text) for the dark side panel headline */
+.login-title-gradient,
+.login-gold-text {
+  background-image: linear-gradient(
+    120deg,
+    #b5612d,
+    #e89947 28%,
+    #efb854 50%,
+    #e89947 72%,
+    #b5612d
+  );
+  background-size: 220% auto;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  /* Static gradient — a calm, premium finish without perpetual motion */
+}
+.login-gold-text {
+  background-image: linear-gradient(
+    120deg,
+    #efb854,
+    #f5dba8 30%,
+    #e89947 55%,
+    #efb854 80%,
+    #f5dba8
+  );
+}
+/* Letter spacing only in LTR — Arabic script must keep its joins */
+[dir="ltr"] .login-title-gradient,
+[dir="ltr"] .login-gold-text {
+  letter-spacing: 0.02em;
+}
+
+/* ---------- Micro-interactions ---------- */
+/* Input focus glow + icon tint (composes with .form-input) */
+.login-field .form-input {
+  transition:
+    border-color 0.25s ease,
+    box-shadow 0.3s ease,
+    background-color 0.3s ease;
+}
+.login-field:focus-within .form-input {
+  border-color: #2d8b6e;
+  background-color: #ffffff;
+  box-shadow:
+    0 0 0 4px rgba(45, 139, 110, 0.13),
+    0 10px 26px -12px rgba(30, 107, 92, 0.4);
+}
+.login-field-icon {
+  transition: color 0.25s ease;
+}
+.login-field:focus-within .login-field-icon {
+  color: #1e6b5c;
+}
+
+/* Moving gradient sheen on the primary submit button (flips for RTL) */
+.login-btn {
+  position: relative;
+  overflow: hidden;
+}
+.login-btn::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(
+    110deg,
+    transparent 30%,
+    rgba(255, 255, 255, 0.22) 45%,
+    rgba(255, 255, 255, 0.4) 50%,
+    rgba(255, 255, 255, 0.22) 55%,
+    transparent 70%
+  );
+  transform: translateX(-170%);
+  animation: loginSheen 6.5s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+[dir="rtl"] .login-btn::after {
+  animation-direction: reverse;
+}
+@keyframes loginSheen {
+  0% {
+    transform: translateX(-170%);
+  }
+  55%,
+  100% {
+    transform: translateX(170%);
+  }
+}
+.login-btn:hover {
+  box-shadow:
+    0 16px 34px -8px rgba(30, 107, 92, 0.6),
+    0 0 0 1px rgba(232, 153, 71, 0.4);
+}
+.login-btn:active {
+  transform: translateY(-1px) scale(0.99);
+  box-shadow: 0 8px 20px -6px rgba(30, 107, 92, 0.5);
+}
+
+/* Error alert — fade in + horizontal shake (direction-agnostic) */
+.login-error {
+  animation:
+    loginFade 0.3s ease both,
+    loginShake 0.5s cubic-bezier(0.36, 0.07, 0.19, 0.97) 0.08s both;
+}
+@keyframes loginFade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@keyframes loginShake {
+  10%,
+  90% {
+    translate: -1px 0;
+  }
+  20%,
+  80% {
+    translate: 2px 0;
+  }
+  30%,
+  50%,
+  70% {
+    translate: -4px 0;
+  }
+  40%,
+  60% {
+    translate: 4px 0;
+  }
+}
+
+/* Side-panel feature rows — lift + gold rim on hover */
+.login-side-card {
+  transition:
+    background-color 0.3s ease,
+    border-color 0.3s ease,
+    transform 0.3s ease,
+    box-shadow 0.3s ease;
+}
+.login-side-card:hover {
+  background-color: rgba(255, 255, 255, 0.1);
+  border-color: rgba(232, 153, 71, 0.28);
+  transform: translateY(-3px);
+  box-shadow: 0 12px 30px -12px rgba(3, 14, 11, 0.55);
+}
+
+/* Live status dot with radiating pulse */
+.login-dot {
+  position: relative;
+  width: 9px;
+  height: 9px;
+  border-radius: 9999px;
+  background: #2d8b6e;
+  flex-shrink: 0;
+}
+.login-dot::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  background: #2d8b6e;
+  animation: loginDotPulse 2.2s ease-out infinite;
+}
+@keyframes loginDotPulse {
+  0% {
+    transform: scale(1);
+    opacity: 0.8;
+  }
+  70%,
+  100% {
+    transform: scale(3.4);
+    opacity: 0;
+  }
+}
+
+/* Footer link — gentle color shift (keeps existing underline hover) */
+.login-footer-link {
+  transition: color 0.25s ease;
+}
+.login-footer-link:hover {
+  color: #b5612d;
+}
+
+/* ---------- Reduced motion: disable the heavy stuff ----------
+   (The global guard above already neutralizes durations; this block
+   explicitly stops the infinite/ambient login animations.) */
+@media (prefers-reduced-motion: reduce) {
+  .login-orb,
+  .login-ring,
+  .login-logo-ring,
+  .login-btn::after,
+  .login-card-line,
+  .login-title-gradient,
+  .login-gold-text,
+  .login-halo,
+  .login-dot::before,
+  .login-grid-drift {
+    animation: none !important;
+  }
+  .login-card-enter,
+  .login-side-in,
+  .login-item,
+  .login-error {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    animation-delay: 0s !important;
+  }
+  .login-btn::after,
+  .login-halo {
+    opacity: 0 !important;
+  }
+}
+
+/* ===== Premium Blog Editor (Task 2-b) ===== */
+
+/* Modal entrance — scale + fade (reduced-motion is neutralized by the
+   global `prefers-reduced-motion` block above). */
+@keyframes blogEditorIn {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+.blog-editor-enter {
+  animation: blogEditorIn 0.34s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* Tag chip pop-in */
+@keyframes blogChipIn {
+  from {
+    opacity: 0;
+    transform: scale(0.8);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+.blog-chip-in {
+  animation: blogChipIn 0.18s ease both;
+}
+
+/* Premium section divider — brand teal → gold gradient hairline */
+.blog-editor-divider {
+  height: 2px;
+  border-radius: 999px;
+  background: linear-gradient(
+    90deg,
+    rgba(30, 107, 92, 0.45),
+    rgba(45, 139, 110, 0.28),
+    rgba(232, 153, 71, 0.35),
+    transparent
+  );
+}
+.dark .blog-editor-divider {
+  background: linear-gradient(
+    90deg,
+    rgba(143, 196, 182, 0.4),
+    rgba(143, 196, 182, 0.2),
+    rgba(242, 194, 133, 0.3),
+    transparent
+  );
+}
+
+/* Premium gradient ring card (author card / locked surfaces) */
+.blog-premium-ring {
+  background: linear-gradient(135deg, #1e6b5c 0%, #2d8b6e 45%, #e89947 100%);
+}
+.dark .blog-premium-ring {
+  background: linear-gradient(135deg, #2d8b6e 0%, #1e6b5c 45%, #b8742f 100%);
+}
+
+/* Soft pulsing dot for the "Automatic" author badge */
+@keyframes blogDotPulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.55;
+    transform: scale(0.75);
+  }
+}
+.blog-dot-pulse {
+  animation: blogDotPulse 1.8s ease-in-out infinite;
+}

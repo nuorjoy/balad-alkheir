@@ -1,0 +1,672 @@
+// Balad Alkheir — Full database schema
+// Dashboard + Website integrated data model
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================
+// AUTH & ADMINS — with RBAC (Role-Based Access Control)
+// ============================================================
+
+enum Gender {
+  MALE
+  FEMALE
+}
+
+// SECURITY: `pin` stores a BCRYPT HASH of the 6-digit PIN (never plaintext).
+// The default below is a bcrypt hash of "123456" (cost 10) — admins are
+// forced to change it on first sensitive action. Never compare with ===.
+model Admin {
+  id           String     @id @default(cuid())
+  username     String     @unique
+  nameAr       String
+  nameEn       String
+  // Job title — bilingual. `titleEn` is REQUIRED at the API level for
+  // new/edited officials (kept nullable in the DB for migration safety
+  // so pre-existing rows don't break; display falls back to `title`).
+  title        String
+  titleEn      String?
+  // Extended profile (optional but shown in the premium profile view)
+  // Bilingual residence address — `address` holds the Arabic value,
+  // `addressEn` the English mirror. Both are optional; the admin form
+  // offers ready-made Sudan state presets (AR||EN pairs) that fill the
+  // two fields at once.
+  address      String?
+  addressEn    String?
+  dateOfBirth  DateTime?
+  gender       Gender     @default(MALE)
+  phone        String
+  email        String     @unique
+  photo        String?
+  passwordHash String
+  pin          String   @default("$2b$10$96Uq..SilyPEbVDUQSIJtO0OsgovyZAR0/eKOdFShNRw9KNm8gMry") // bcrypt("123456")
+  pinChangedAt DateTime?  // null = still using default PIN, should be changed
+  twoFactorSecret       String?
+  twoFactorEnabled      Boolean  @default(false)
+  twoFactorBackupCodes  String?
+  isActive     Boolean    @default(true)
+  lastLoginAt  DateTime?
+  createdAt    DateTime   @default(now())
+  updatedAt    DateTime   @updatedAt
+
+  blogPosts    BlogPost[]
+  activityLogs ActivityLog[]
+  notifications Notification[]
+  sessions     AdminSession[]
+  newsletterMessages NewsletterMessage[]
+  adminRoles   AdminRoleAssignment[]
+  refreshTokens RefreshToken[]
+
+  @@index([isActive])
+}
+
+// ============================================================
+// RBAC — Roles, Permissions, Assignments
+// ============================================================
+
+model Role {
+  id          String   @id @default(cuid())
+  name        String   @unique // e.g. "executive_director", "media_director"
+  nameAr      String
+  nameEn      String
+  description String?
+  isSystem    Boolean  @default(false) // system roles can't be deleted
+  isActive    Boolean  @default(true)
+  sortOrder   Int      @default(0)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  permissions RolePermission[]
+  admins      AdminRoleAssignment[]
+}
+
+model Permission {
+  id          String   @id @default(cuid())
+  name        String   @unique // e.g. "media.create", "donations.delete"
+  nameAr      String
+  nameEn      String
+  module      String   // e.g. "media", "donations", "admins", "settings"
+  description String?
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  roles       RolePermission[]
+}
+
+model RolePermission {
+  id           String @id @default(cuid())
+  roleId       String
+  permissionId String
+  role         Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission   Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+  assignedAt   DateTime   @default(now())
+  assignedBy   String?
+
+  @@unique([roleId, permissionId])
+}
+
+model AdminRoleAssignment {
+  id        String   @id @default(cuid())
+  adminId   String
+  roleId    String
+  admin     Admin    @relation(fields: [adminId], references: [id], onDelete: Cascade)
+  role      Role     @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  assignedAt DateTime @default(now())
+  assignedBy String?
+
+  @@unique([adminId, roleId])
+}
+
+// ============================================================
+// SESSIONS — with refresh tokens + device tracking
+// ============================================================
+
+model AdminSession {
+  id        String   @id @default(cuid())
+  adminId   String
+  admin     Admin    @relation(fields: [adminId], references: [id], onDelete: Cascade)
+  token     String   @unique
+  ipAddress String?
+  userAgent String?
+  deviceName String? // parsed: "Chrome on Windows"
+  createdAt DateTime @default(now())
+  expiresAt DateTime
+  isActive  Boolean  @default(true)
+  lastUsedAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([adminId])
+  @@index([expiresAt])
+  @@index([lastUsedAt])
+}
+
+model RefreshToken {
+  id        String   @id @default(cuid())
+  adminId   String
+  admin     Admin    @relation(fields: [adminId], references: [id], onDelete: Cascade)
+  token     String   @unique
+  expiresAt DateTime
+  isRevoked Boolean  @default(false)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  ipAddress String?
+  userAgent String?
+
+  @@index([adminId])
+  @@index([isRevoked])
+  @@index([expiresAt])
+}
+
+// ============================================================
+// IP WHITELIST — restrict admin access to specific IPs
+// ============================================================
+
+model IpWhitelist {
+  id        String   @id @default(cuid())
+  ipAddress String   @unique
+  label     String?  // description like "Office IP"
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  createdBy String?
+}
+
+// ============================================================
+// MEDIA CENTER (photos + videos) — bilingual
+// ============================================================
+
+enum MediaType {
+  PHOTO
+  VIDEO
+}
+
+// ============================================================
+// MEDIA CATEGORIES — fully dynamic, admin-managed.
+// Each category has Arabic + English display names, a UI color,
+// a lucide icon name, and sort/active flags.
+// `isDefault` marks the 4 seeded default categories — they cannot
+// be deleted (only renamed / re-colored / hidden).
+// ============================================================
+
+model MediaCategoryModel {
+  id         String   @id @default(cuid())
+  name       String   @unique // uppercase key, e.g. "RELIEF", "EVENTS"
+  nameAr     String   // Arabic display name
+  nameEn     String   // English display name
+  color      String   @default("#1E6B5C") // hex color for UI
+  icon       String   @default("Tag") // lucide icon name
+  sortOrder  Int      @default(0)
+  isActive   Boolean  @default(true)
+  isDefault  Boolean  @default(false) // true for the 4 default categories
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+}
+
+// ============================================================
+// MEDIA ALBUMS — bilingual collections of media items
+// Each album groups media items (photos/videos) under a themed
+// cover for nicer public gallery presentation. An album can have
+// an explicit coverImage; if not set, the first item's thumbnail
+// is used as a fallback on the client side.
+// ============================================================
+
+model MediaAlbum {
+  id          String   @id @default(cuid())
+  name        String   @unique // uppercase key, e.g. "RELIEF_2024"
+  nameAr      String
+  nameEn      String
+  description String?
+  coverImage  String?
+  sortOrder   Int      @default(0)
+  isActive    Boolean  @default(true)
+  isDeleted   Boolean  @default(false)
+  deletedAt   DateTime?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  items       MediaItem[]
+
+  @@index([isDeleted])
+  @@index([sortOrder])
+}
+
+model MediaItem {
+  id           String        @id @default(cuid())
+  title        String        // Arabic title (primary)
+  titleEn      String?       // English title
+  description  String?       // Arabic description
+  descriptionEn String?      // English description
+  type         MediaType
+  category     String        // MediaCategoryModel.name (e.g. "RELIEF")
+  src          String        // URL or path to file
+  thumbnail    String?
+  location     String?       // Arabic location
+  locationEn   String?       // English location
+  date         DateTime      @default(now())
+  isPublished  Boolean       @default(true)
+  isDeleted    Boolean       @default(false)
+  deletedAt    DateTime?
+  views        Int           @default(0)
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+
+  albumId      String?
+  album        MediaAlbum?   @relation(fields: [albumId], references: [id], onDelete: SetNull)
+
+  @@index([isDeleted])
+  @@index([category])
+  @@index([type])
+  @@index([createdAt])
+  @@index([date])
+  @@index([albumId])
+}
+
+// ============================================================
+// DONATION ACCOUNTS — with logo support
+// ============================================================
+
+enum DonationType {
+  BANK
+  WALLET
+  ONLINE
+}
+
+model DonationAccount {
+  id          String       @id @default(cuid())
+  type        DonationType
+  bankName    String?      // for BANK (Arabic)
+  bankNameEn  String?      // for BANK (English)
+  walletName  String?      // for WALLET (Arabic)
+  walletNameEn String?     // for WALLET (English)
+  accountName String       // Arabic
+  accountNameEn String?    // English
+  accountNumber String?    @unique // BBAN
+  iban        String?      @unique
+  phoneNumber String?      @unique // for wallets
+  onlineProvider String?   // paypal / stripe
+  onlineUrl   String?
+  iconColor   String?      // for UI theming
+  logo        String?      // URL to uploaded logo; null = use default icon
+  sortOrder   Int          @default(0)
+  isActive    Boolean      @default(true)
+  isDeleted   Boolean      @default(false)
+  deletedAt   DateTime?
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+
+  @@index([isDeleted])
+  @@index([sortOrder])
+  @@index([type])
+}
+
+// ============================================================
+// BLOG — bilingual
+// ============================================================
+
+model BlogPost {
+  id          String   @id @default(cuid())
+  titleAr     String
+  titleEn     String
+  excerptAr   String?
+  excerptEn   String?
+  contentAr   String
+  contentEn   String
+  coverImage  String?
+  // DEPRECATED: kept ONLY for migration safety. The canonical tag data
+  // now lives in the BlogPostTag M2M junction (see Tag model below).
+  // API routes read/write through `blogPostTags` — this column is
+  // NOT updated by new code and will be dropped in a future migration.
+  tags        String?
+  slug        String   @unique
+  isPublished Boolean  @default(false)
+  isDeleted   Boolean  @default(false)
+  deletedAt   DateTime?
+  views       Int      @default(0)
+  authorId    String?
+  author      Admin?   @relation(fields: [authorId], references: [id], onDelete: SetNull)
+  publishedAt DateTime?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  blogPostTags BlogPostTag[]
+
+  @@index([authorId])
+  @@index([isDeleted])
+  @@index([isPublished])
+  @@index([createdAt])
+  @@index([publishedAt])
+}
+
+// ============================================================
+// TAGS — normalized Many-to-Many with BlogPost
+// ------------------------------------------------------------
+// Previously tags were stored as a comma-separated string on
+// BlogPost.tags (LIKE '%tag%' full table scan, no uniqueness, no
+// referential integrity). This junction gives us:
+//   - Unique tags via Tag.slug
+//   - Indexed M2M lookups (no LIKE scans)
+//   - A single Tag row per concept (dedup by slug)
+//   - Efficient "posts by tag" queries
+// ============================================================
+
+model Tag {
+  id        String         @id @default(cuid())
+  name      String         @unique // display name (e.g. "peace" / "بناء السلام")
+  slug      String         @unique // URL-safe slug (e.g. "peace" / "بناء-السلام")
+  createdAt DateTime       @default(now())
+  updatedAt DateTime       @updatedAt
+
+  posts     BlogPostTag[]
+
+  @@index([name])
+}
+
+model BlogPostTag {
+  id         String   @id @default(cuid())
+  blogPostId String
+  tagId      String
+  blogPost   BlogPost @relation(fields: [blogPostId], references: [id], onDelete: Cascade)
+  tag        Tag      @relation(fields: [tagId], references: [id], onDelete: Cascade)
+  createdAt  DateTime @default(now())
+
+  @@unique([blogPostId, tagId])
+  @@index([blogPostId])
+  @@index([tagId])
+}
+
+// ============================================================
+// OFFICES — headquarters + branch offices across states/localities
+// ------------------------------------------------------------
+// Powers the contact section ("المقر الرئيسي" + offices) and the
+// about page cards (single source of truth — the legacy Section
+// text fields remain only as a fallback when no rows exist).
+// Managed from /admin/offices: exactly ONE office flagged
+// isHeadquarters renders as THE headquarters card (gold accent);
+// setting a new HQ atomically unsets the previous one (DB
+// transaction). Bilingual state/locality so the site renders a
+// single-locale address; optional custom label overrides the
+// default "headquarters / branch" card label.
+// Soft-delete + restore handled inside the offices page itself.
+// ============================================================
+
+model Office {
+  id            String    @id @default(cuid())
+  label         String?   // optional custom card label (Arabic)
+  labelEn       String?   // optional custom card label (English)
+  state         String    // الولاية (Arabic) — required
+  stateEn       String?   // state (English)
+  locality      String?   // الدائرة / المحلية (Arabic)
+  localityEn    String?   // locality (English)
+  isHeadquarters Boolean  @default(false)
+  sortOrder     Int       @default(0)
+  isActive      Boolean   @default(true)
+  isDeleted     Boolean   @default(false)
+  deletedAt     DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  @@index([isDeleted])
+  @@index([sortOrder])
+  @@index([isActive])
+}
+
+// ============================================================
+// SECTIONS (site content sections managed by admin)
+// ============================================================
+
+model Section {
+  id          String   @id @default(cuid())
+  name        String
+  slug        String   @unique
+  titleAr     String
+  titleEn     String
+  contentAr   String?
+  contentEn   String?
+  headerImage String?  // custom header/hero image URL for this section (programs)
+  isVisible   Boolean  @default(true)
+  sortOrder   Int      @default(0)
+  isDeleted   Boolean  @default(false)
+  deletedAt   DateTime?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([isDeleted])
+  @@index([sortOrder])
+  @@index([isVisible])
+}
+
+// ============================================================
+// PROGRAM ACTIVITY IMAGES — premium per-activity images
+// Each program has 4-6 activities (indexed 0-5). Admins can
+// upload a custom image per activity that overrides the default
+// text-only card on the public program pages.
+// ============================================================
+
+model ProgramActivityImage {
+  id          String   @id @default(cuid())
+  programSlug String   // e.g. "humanitarian-response"
+  activityIdx Int      // index of the activity (0-5)
+  imageUrl    String   // uploaded image path
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@unique([programSlug, activityIdx])
+  @@index([programSlug])
+}
+
+// ============================================================
+// NEWSLETTER — subscribers + sent messages
+// ============================================================
+
+model NewsletterSubscriber {
+  id        String   @id @default(cuid())
+  email     String   @unique
+  isActive  Boolean  @default(true)
+  source    String?  @default("website")
+  createdAt DateTime @default(now())
+
+  @@index([isActive])
+}
+
+model NewsletterMessage {
+  id          String   @id @default(cuid())
+  subject     String
+  body        String
+  attachmentUrl String?  // link or uploaded file path
+  attachmentName String? // display name for attachment
+  attachmentFile String? // path to an uploaded file (image / video) from UploadManager
+  target      String   @default("all") // "all" or "active"
+  recipientCount Int   @default(0)
+  sentById    String?  // admin who sent it
+  sentBy      Admin?   @relation(fields: [sentById], references: [id], onDelete: SetNull)
+  status      String   @default("sent") // "sent", "failed", "partial"
+  createdAt   DateTime @default(now())
+
+  @@index([sentById])
+  @@index([createdAt])
+}
+
+// ============================================================
+// CONTACT MESSAGES
+// ============================================================
+
+model ContactMessage {
+  id         String   @id @default(cuid())
+  name       String
+  phone      String
+  email      String?
+  social     String?
+  subject    String?
+  message    String
+  isRead     Boolean  @default(false)
+  isReplied  Boolean  @default(false)
+  isArchived Boolean  @default(false)
+  createdAt  DateTime @default(now())
+
+  @@index([isRead])
+  @@index([isReplied])
+  @@index([isArchived])
+  @@index([createdAt])
+}
+
+// ============================================================
+// DONATION PROOFS — structured proofs submitted by donors from
+// the public /donate page ("إرسال إثبات التبرع").
+// ------------------------------------------------------------
+// Each proof = one donor report of a completed transfer:
+// donor identity + method + amount + reference + optional
+// receipt screenshot + admin review workflow.
+// Lifecycle: PENDING → (REVIEWED) → CONFIRMED | REJECTED.
+// reviewedBy/reviewedAt track the admin's decision; adminNote
+// documents internal follow-up (e.g. "verified with the bank").
+// Images live in public/uploads/images (FileUpload-tracked) and
+// are deleted with the proof (file-cleanup.ts).
+// ============================================================
+
+enum ProofStatus {
+  PENDING
+  REVIEWED
+  CONFIRMED
+  REJECTED
+  CANCELLED
+}
+
+model DonationProof {
+  id          String       @id @default(cuid())
+  // trackingCode (round 19) — short, unique, human-readable code
+  // the donor uses to check their proof status later. 8-char
+  // alnum (uppercase, no 0/O/1/I/L). Generated by the proof API
+  // on submission, returned in the premium receipt, looked up
+  // via the new /track page. Indexed for O(log n) lookup.
+  trackingCode String       @unique
+  donorName   String
+  phone       String
+  method      String       // bank / wallet / online — display label chosen by the donor
+  amount      String?      // free-form numeric string typed by the donor
+  currency    String?      // ISO 4217 code (SDG/EGP/USD/AED/SAR/GBP/CNY/EUR/CHF) — null for legacy rows
+  reference   String?      // transaction / operation number
+  note        String?      // donor's note
+  imageUrl    String?      // receipt screenshot path (public/uploads/images)
+  status      ProofStatus  @default(PENDING)
+  adminNote   String?      // internal note added during review
+  reviewedBy  String?      // admin id — resolved manually (no FK: keep proofs even if the admin row is deleted)
+  reviewedAt  DateTime?
+  isDeleted   Boolean      @default(false)
+  deletedAt   DateTime?
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+
+  @@index([status])
+  @@index([isDeleted])
+  @@index([createdAt])
+  @@index([reviewedBy])
+  @@index([trackingCode])
+}
+
+// ============================================================
+// ACTIVITY LOG (audit trail)
+// ============================================================
+
+enum ActivityAction {
+  CREATE
+  UPDATE
+  DELETE
+  RESTORE
+  LOGIN
+  LOGOUT
+  PUBLISH
+  UNPUBLISH
+  UPLOAD
+  SECURITY_EVENT
+}
+
+model ActivityLog {
+  id         String         @id @default(cuid())
+  action     ActivityAction
+  entity     String
+  entityId   String?
+  entityName String?
+  summary    String
+  adminId    String?
+  admin      Admin?         @relation(fields: [adminId], references: [id], onDelete: SetNull)
+  ipAddress  String?
+  userAgent  String?        // device info for audit
+  beforeData String?        // JSON snapshot of entity before change
+  afterData  String?        // JSON snapshot of entity after change
+  metadata   String?        // additional context (JSON)
+  createdAt  DateTime       @default(now())
+
+  @@index([adminId])
+  @@index([entity])
+  @@index([entityId])
+  @@index([action])
+  @@index([createdAt])
+  @@index([entity, entityId])
+}
+
+// ============================================================
+// NOTIFICATIONS
+// ============================================================
+
+enum NotificationType {
+  INFO
+  SUCCESS
+  WARNING
+  ERROR
+  NEW_MESSAGE
+  NEW_SUBSCRIBER
+  NEW_DONATION
+  SYSTEM
+}
+
+model Notification {
+  id        String           @id @default(cuid())
+  type      NotificationType @default(INFO)
+  title     String
+  message   String
+  link      String?
+  isRead    Boolean          @default(false)
+  adminId   String?
+  admin     Admin?           @relation(fields: [adminId], references: [id], onDelete: SetNull)
+  createdAt DateTime         @default(now())
+
+  @@index([adminId])
+  @@index([isRead])
+  @@index([createdAt])
+  @@index([adminId, isRead])
+}
+
+// ============================================================
+// SETTINGS (key-value store)
+// ============================================================
+
+model Setting {
+  id    String @id @default(cuid())
+  key   String @unique
+  value String
+  type  String @default("string") // string, json, number, boolean
+  updatedAt DateTime @updatedAt
+}
+
+// ============================================================
+// FILE UPLOADS (track uploaded files)
+// ============================================================
+
+model FileUpload {
+  id        String   @id @default(cuid())
+  filename  String
+  originalName String
+  mimeType  String
+  size      Int
+  path      String
+  uploadedBy String?
+  createdAt DateTime @default(now())
+
+  @@index([createdAt])
+}

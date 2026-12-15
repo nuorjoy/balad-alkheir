@@ -1,0 +1,702 @@
+   540→            </div>
+   541→          </section>
+   542→
+   543→          {/* ============================================================
+   544→              PREMIUM TRACK BAR (round 22) — positioned BELOW the
+   545→              donation proof CTA. The user explicitly requested "اجعل
+   546→              تتبع الحالة تحت إرسال إثبات التبرع بطريقة احترافية"
+   547→              (make the status tracking BELOW the donation proof
+   548→              submission, professionally). A returning donor who
+   549→              already has a tracking code naturally scrolls past the
+   550→              proof submission CTA to find the tracker — this is the
+   551→              logical reading order: learn how to donate → submit a
+   552→              proof → track its status. A subtle gradient hair-line
+   553→              divider precedes the card so it reads as its own
+   554→              premium section.
+   555→              ============================================================ */}
+   556→          <div className="max-w-3xl mx-auto px-4 sm:px-6 lg:px-8">
+   557→            <div
+   558→              aria-hidden
+   559→              className="h-px bg-gradient-to-r from-transparent via-gold-200/70 to-transparent my-2"
+   560→            />
+   561→          </div>
+   562→          <TrackBar />
+   563→
+   564→          {/* Transparency note */}
+   565→          <section className="pb-12 md:pb-16">
+   566→            <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8">
+   567→              <div className="text-center bg-brand-50 rounded-2xl p-6 md:p-8">
+   568→                <p className="text-ink-soft text-sm md:text-base flex items-center justify-center gap-2">
+   569→                  <ShieldCheck className="h-5 w-5 text-brand-500 flex-shrink-0" />
+   570→                  {d.transparency}
+   571→                </p>
+   572→              </div>
+   573→            </div>
+   574→          </section>
+   575→        </main>
+   576→
+   577→        <Footer />
+   578→      </div>
+   579→
+   580→      <BackToTop />
+   581→
+   582→      {/* Proof submission modal */}
+   583→      {proofOpen && (
+   584→        <ProofDialog
+   585→          accounts={accounts}
+   586→          isAr={isAr}
+   587→          onClose={() => setProofOpen(false)}
+   588→        />
+   589→      )}
+   590→    </>
+   591→  );
+   592→}
+   593→
+   594→// ============================================================
+   595→// PremiumMethodsCard — Task 26 / Job A
+   596→// ------------------------------------------------------------
+   597→// Unified premium card housing ALL donation methods behind a
+   598→// tabbed interface (Banks / Wallets / Online). Replaces the old
+   599→// two-column layout (banks-left, wallets+online-right) with a
+   600→// single cohesive surface — donors navigate between methods
+   601→// without losing context.
+   602→//
+   603→// Design tokens:
+   604→//   • Brand-emerald (banks) / gold (wallets) / coral (online) —
+   605→//     each tab carries its own accent but the card chrome stays
+   606→//     consistent (white surface, soft border, premium shadow).
+   607→//   • Per-tab icons (Landmark / Wallet / Globe) tinted by the
+   608→//     accent; the active tab chip + an underline rail share the
+   609→//     same accent so the eye instantly knows which surface it's
+   610→//     on.
+   611→//   • Each tab carries a small counter (e.g. "بنوك · 3") so the
+   612→//     donor knows up-front how many options live behind the tab.
+   613→//
+   614→// Accessibility (WAI-ARIA tabs):
+   615→//   • role="tablist" / role="tab" / aria-selected / aria-controls
+   616→//   • Keyboard: ArrowLeft / ArrowRight moves focus between tabs,
+   617→//     Home / End jumps to first / last, Tab leaves the widget
+   618→//     onto the panel content (the active panel is in the tab
+   619→//     order via tabIndex=0 + role="tabpanel").
+   620→//   • RTL-aware: ArrowLeft/right are flipped visually but the
+   621→//     key handler stays symmetric — Left always means "visual
+   622→//     left" so a single handler covers both locales.
+   623→// ============================================================
+   624→type MethodTab = "banks" | "wallets" | "online";
+   625→
+   626→interface MethodTabMeta {
+   627→  key: MethodTab;
+   628→  label: string;
+   629→  count: number;
+   630→  Icon: LucideIcon;
+   631→  activeBg: string;
+   632→  activeBorder: string;
+   633→  railBg: string;
+   634→}
+   635→
+   636→function PremiumMethodsCard({
+   637→  bankAccounts,
+   638→  walletAccounts,
+   639→  onlineAccounts,
+   640→  copiedKey,
+   641→  handleCopy,
+   642→  isAr,
+   643→}: {
+   644→  bankAccounts: DonationAccount[];
+   645→  walletAccounts: DonationAccount[];
+   646→  onlineAccounts: DonationAccount[];
+   647→  copiedKey: string | null;
+   648→  handleCopy: (text: string, key: string) => void;
+   649→  isAr: boolean;
+   650→}) {
+   651→  // Pull the dictionary directly from the language context so the
+   652→  // component re-renders cleanly on locale switch (the merge in the
+   653→  // parent DonatePage widens some keys to `string`, which would
+   654→  // break the literal-type-safe param type — so we sidestep the
+   655→  // merge entirely here and read the raw dictionary instead).
+   656→  const { t } = useLanguage();
+   657→  const d = t.donate;
+   658→  // Default tab — Banks if present, else Wallets, else Online
+   659→  // (spec). The default is computed ONCE from the initial data
+   660→  // (we don't recompute when accounts change because the donor
+   661→  // has already started interacting; the data is fetched once on
+   662→  // mount, so this is fine).
+   663→  const [activeTab, setActiveTab] = useState<MethodTab>(
+   664→    bankAccounts.length > 0
+   665→      ? "banks"
+   666→      : walletAccounts.length > 0
+   667→        ? "wallets"
+   668→        : "online"
+   669→  );
+   670→
+   671→  const tabs: MethodTabMeta[] = (
+   672→    [
+   673→      {
+   674→        key: "banks" as const,
+   675→        label: d.methodsTabBanks,
+   676→        count: bankAccounts.length,
+   677→        Icon: Landmark,
+   678→        activeBg: "bg-gradient-to-br from-brand-500 to-brand-700 text-white",
+   679→        activeBorder: "border-brand-500",
+   680→        railBg: "bg-brand-500",
+   681→      },
+   682→      {
+   683→        key: "wallets" as const,
+   684→        label: d.methodsTabWallets,
+   685→        count: walletAccounts.length,
+   686→        Icon: Wallet,
+   687→        activeBg: "bg-gradient-to-br from-gold-400 to-gold-500 text-white",
+   688→        activeBorder: "border-gold-500",
+   689→        railBg: "bg-gold-500",
+   690→      },
+   691→      {
+   692→        key: "online" as const,
+   693→        label: d.methodsTabOnline,
+   694→        count: onlineAccounts.length,
+   695→        Icon: Globe,
+   696→        activeBg: "bg-gradient-to-br from-coral-400 to-coral-500 text-white",
+   697→        activeBorder: "border-coral-500",
+   698→        railBg: "bg-coral-500",
+   699→      },
+   700→    ] satisfies MethodTabMeta[]
+   701→  ).filter((tab) => tab.count > 0);
+   702→
+   703→  const tablistRef = useRef<HTMLDivElement>(null);
+   704→
+   705→  // Keyboard navigation for the tablist (WAI-ARIA pattern):
+   706→  // Arrow keys move focus between adjacent tabs, Home/End jump to
+   707→  // the first/last tab. We focus the tab button directly so a
+   708→  // single Tab keystroke then enters the panel below.
+   709→  const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+   710→    const idx = tabs.findIndex((tab) => tab.key === activeTab);
+   711→    if (idx < 0) return;
+   712→    let next = idx;
+   713→    if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+   714→      // RTL: ArrowLeft visually means "next" → flip the direction.
+   715→      const dir = isAr ? -1 : 1;
+   716→      // Without e.preventDefault, ArrowRight/Left also scroll the
+   717→      // page horizontally; we never want that here.
+   718→      if (e.key === "ArrowRight") next = idx + dir;
+   719→      else next = idx - dir;
+   720→      e.preventDefault();
+   721→    } else if (e.key === "Home") {
+   722→      next = 0;
+   723→      e.preventDefault();
+   724→    } else if (e.key === "End") {
+   725→      next = tabs.length - 1;
+   726→      e.preventDefault();
+   727→    } else {
+   728→      return;
+   729→    }
+   730→    next = (next + tabs.length) % tabs.length;
+   731→    setActiveTab(tabs[next].key);
+   732→    // Move DOM focus to the newly-active tab button.
+   733→    const btns = tablistRef.current?.querySelectorAll<HTMLButtonElement>(
+   734→      '[role="tab"]'
+   735→    );
+   736→    btns?.[next]?.focus();
+   737→  };
+   738→
+   739→  return (
+   740→    <div className="rounded-3xl bg-white border border-brand-100 shadow-premium overflow-hidden">
+   741→      {/* Tabs header */}
+   742→      <div
+   743→        role="tablist"
+   744→        aria-label={d.waysTitle}
+   745→        aria-orientation="horizontal"
+   746→        ref={tablistRef}
+   747→        onKeyDown={onKeyDown}
+   748→        className="flex items-stretch gap-1 p-1.5 sm:p-2 bg-gradient-to-b from-cream/70 to-white border-b border-brand-100"
+   749→      >
+   750→        {tabs.map((tab) => {
+   751→          const active = tab.key === activeTab;
+   752→          return (
+   753→            <button
+   754→              key={tab.key}
+   755→              role="tab"
+   756→              type="button"
+   757→              id={`method-tab-${tab.key}`}
+   758→              aria-selected={active}
+   759→              aria-controls={`method-panel-${tab.key}`}
+   760→              tabIndex={active ? 0 : -1}
+   761→              onClick={() => setActiveTab(tab.key)}
+   762→              className={cn(
+   763→                "flex-1 min-w-0 inline-flex items-center justify-center gap-1.5 sm:gap-2.5 px-2 sm:px-4 py-2.5 sm:py-3 rounded-2xl text-xs sm:text-sm font-bold transition-all border-2",
+   764→                active
+   765→                  ? cn(tab.activeBg, tab.activeBorder, "shadow-md")
+   766→                  : "bg-white text-ink-soft border-transparent hover:bg-brand-50/60 hover:text-brand-700"
+   767→              )}
+   768→            >
+   769→              <tab.Icon
+   770→                className="h-4 w-4 sm:h-5 sm:w-5 flex-shrink-0"
+   771→                strokeWidth={2.25}
+   772→              />
+   773→              {/* Label span — NOT truncated on mobile so the Arabic
+   774→                  text stays readable. The flex-1 on the button gives
+   775→                  the label room; on narrow screens the icon + label
+   776→                  + count all stack. The previous `truncate` class
+   777→                  was clipping "محافظ" / "إنترنت" to ~25px (the user
+   778→                  reported "only بنوك is readable"). Removing the
+   779→                  truncation + reducing the gap on mobile lets the
+   780→                  full Arabic label render at a readable size. */}
+   781→              <span className="whitespace-nowrap">{tab.label}</span>
+   782→              <span
+   783→                className={cn(
+   784→                  "inline-flex items-center justify-center min-w-[20px] sm:min-w-[22px] h-5 px-1 sm:px-1.5 rounded-full text-[10px] font-bold tabular-nums",
+   785→                  active
+   786→                    ? "bg-white/25 text-white"
+   787→                    : "bg-brand-50 text-brand-700"
+   788→                )}
+   789→              >
+   790→                {tab.count}
+   791→              </span>
+   792→            </button>
+   793→          );
+   794→        })}
+   795→      </div>
+   796→
+   797→      {/* Panels — fade + slight slide transition between tabs.
+   798→          The `key` on the wrapper forces a re-mount per tab so the
+   799→          CSS transition re-plays cleanly (no jank from a stale
+   800→          transition-state from the previous tab). */}
+   801→      <div className="p-4 sm:p-6 md:p-8">
+   802→        <div
+   803→          key={activeTab}
+   804→          role="tabpanel"
+   805→          id={`method-panel-${activeTab}`}
+   806→          aria-labelledby={`method-tab-${activeTab}`}
+   807→          tabIndex={0}
+   808→          className="animate-methods-fade outline-none"
+   809→        >
+   810→          {activeTab === "banks" && (
+   811→            <BanksPanel
+   812→              banks={bankAccounts}
+   813→              copiedKey={copiedKey}
+   814→              handleCopy={handleCopy}
+   815→              isAr={isAr}
+   816→            />
+   817→          )}
+   818→          {activeTab === "wallets" && (
+   819→            <WalletsPanel
+   820→              wallets={walletAccounts}
+   821→              copiedKey={copiedKey}
+   822→              handleCopy={handleCopy}
+   823→              isAr={isAr}
+   824→            />
+   825→          )}
+   826→          {activeTab === "online" && (
+   827→            <OnlinePanel onlines={onlineAccounts} isAr={isAr} />
+   828→          )}
+   829→        </div>
+   830→      </div>
+   831→    </div>
+   832→  );
+   833→}
+   834→
+   835→// ============================================================
+   836→// BanksPanel — premium bank cards in a 2-column grid
+   837→// ------------------------------------------------------------
+   838→// Each bank is a larger card with a gradient header strip (the
+   839→// bank's iconColor, falling back to brand-default), a logo or a
+   840→// Landmark icon in a white circle, the bank's name in bold, and
+   841→// below: account name, account number (with copy), IBAN (with
+   842→// copy) — each as a clean label + monospaced value + copy btn.
+   843→// Hover lift + shadow increase for a premium tactile feel.
+   844→// 2-column grid inside the tab so 3 banks show as 2+1 (not a
+   845→// single column).
+   846→// ============================================================
+   847→function BanksPanel({
+   848→  banks,
+   849→  copiedKey,
+   850→  handleCopy,
+   851→  isAr,
+   852→}: {
+   853→  banks: DonationAccount[];
+   854→  copiedKey: string | null;
+   855→  handleCopy: (text: string, key: string) => void;
+   856→  isAr: boolean;
+   857→}) {
+   858→  const { t } = useLanguage();
+   859→  const d = t.donate;
+   860→  return (
+   861→    <div className="grid sm:grid-cols-2 gap-4 sm:gap-5">
+   862→      {banks.map((bank, idx) => {
+   863→        const bankLabel = isAr
+   864→          ? bank.bankName || bank.bankNameEn || ""
+   865→          : bank.bankNameEn || bank.bankName || "";
+   866→        const accountLabel = isAr
+   867→          ? bank.accountName || bank.accountNameEn || ""
+   868→          : bank.accountNameEn || bank.accountName || "";
+   869→        const accent = bank.iconColor || "#1E6B5C";
+   870→        return (
+   871→          <div
+   872→            key={bank.id}
+   873→            className="group rounded-2xl bg-white border border-brand-100 shadow-premium overflow-hidden transition-all duration-300 hover:-translate-y-1 hover:shadow-xl hover:border-brand-200"
+   874→          >
+   875→            {/* Gradient header strip (bank's iconColor or brand) */}
+   876→            <div
+   877→              className="h-1.5 w-full"
+   878→              style={{
+   879→                background: `linear-gradient(90deg, ${accent} 0%, ${accent}88 100%)`,
+   880→              }}
+   881→              aria-hidden
+   882→            />
+   883→            <div className="p-4 sm:p-5">
+   884→              {/* Bank header: logo (or Landmark in a white circle) + name */}
+   885→              <div className="flex items-center gap-3 mb-4">
+   886→                {bank.logo ? (
+   887→                  <span
+   888→                    className="w-12 h-12 rounded-full bg-white shadow-md flex items-center justify-center overflow-hidden flex-shrink-0 ring-2 ring-brand-50"
+   889→                    style={{ borderColor: accent }}
+   890→                  >
+   891→                    <img
+   892→                      src={bank.logo}
+   893→                      alt={bankLabel}
+   894→                      className="w-9 h-9 object-contain"
+   895→                      loading="lazy"
+   896→                    />
+   897→                  </span>
+   898→                ) : (
+   899→                  <span
+   900→                    className="w-12 h-12 rounded-full bg-white shadow-md flex items-center justify-center flex-shrink-0 ring-2 ring-brand-50"
+   901→                    style={{ color: accent }}
+   902→                  >
+   903→                    <Landmark className="h-5 w-5" strokeWidth={2.25} />
+   904→                  </span>
+   905→                )}
+   906→                <h4
+   907→                  className="font-display font-bold text-base sm:text-lg leading-tight flex-1 min-w-0"
+   908→                  style={{ color: accent }}
+   909→                >
+   910→                  <span className="truncate block">{bankLabel}</span>
+   911→                </h4>
+   912→              </div>
+   913→
+   914→              {/* Account rows — every label + value hugs the far
+   915→                  edge for the active locale (right in Arabic,
+   916→                  left in English). See PremiumAccountRow's
+   917→                  ALIGNMENT CONTRACT for the dir=ltr subtlety. */}
+   918→              <div className="space-y-2.5">
+   919→                {/* Account name (not copyable — it's the org name) */}
+   920→                <PremiumAccountRow
+   921→                  label={d.accountName}
+   922→                  value={accountLabel}
+   923→                  isAr={isAr}
+   924→                />
+   925→                {bank.accountNumber && (
+   926→                  <PremiumAccountRow
+   927→                    label={d.accountNumber}
+   928→                    value={bank.accountNumber}
+   929→                    copyable
+   930→                    mono
+   931→                    copied={copiedKey === `bban-${idx}`}
+   932→                    onCopy={() =>
+   933→                      handleCopy(bank.accountNumber || "", `bban-${idx}`)
+   934→                    }
+   935→                    isAr={isAr}
+   936→                    ariaLabel={t.common.copy}
+   937→                    copiedLabel={t.common.copied}
+   938→                  />
+   939→                )}
+   940→                {bank.iban && (
+   941→                  <PremiumAccountRow
+   942→                    label={d.iban}
+   943→                    value={bank.iban}
+   944→                    copyable
+   945→                    mono
+   946→                    copied={copiedKey === `iban-${idx}`}
+   947→                    onCopy={() => handleCopy(bank.iban || "", `iban-${idx}`)}
+   948→                    isAr={isAr}
+   949→                    ariaLabel={t.common.copy}
+   950→                    copiedLabel={t.common.copied}
+   951→                  />
+   952→                )}
+   953→              </div>
+   954→            </div>
+   955→          </div>
+   956→        );
+   957→      })}
+   958→    </div>
+   959→  );
+   960→}
+   961→
+   962→// ============================================================
+   963→// WalletsPanel — premium wallet cards (round 23 redesign)
+   964→// ------------------------------------------------------------
+   965→// Mirrors the bank cards exactly for visual consistency:
+   966→// gradient accent strip, logo header with the wallet's brand
+   967→// name, then TWO account rows using the SAME premium row
+   968→// component as the banks:
+   969→//   • اسم صاحب المحفظة  → منظمة بلد الخير  (the org name)
+   970→//   • رقم المحفظة        → +249…           (copyable, mono)
+   971→//
+   972→// BILINGUAL ALIGNMENT (the user's exact requirement):
+   973→//   • ARABIC  — full Arabic formatting: the wallet name, the
+   974→//     org name AND the wallet number ALL hug the FAR RIGHT edge;
+   975→//     the wallet number sits DIRECTLY under the org name on the
+   976→//     exact same right edge (high-precision stacked alignment).
+   977→//   • ENGLISH — English formatting: everything hugs the FAR LEFT
+   978→//     edge with the number exactly under the name.
+   979→// The copy button sits on the OPPOSITE edge so it never pushes
+   980→// the values away from their far edge.
+   981→// ============================================================
+   982→function WalletsPanel({
+   983→  wallets,
+   984→  copiedKey,
+   985→  handleCopy,
+   986→  isAr,
+   987→}: {
+   988→  wallets: DonationAccount[];
+   989→  copiedKey: string | null;
+   990→  handleCopy: (text: string, key: string) => void;
+   991→  isAr: boolean;
+   992→}) {
+   993→  const { t } = useLanguage();
+   994→  const d = t.donate;
+   995→  return (
+   996→    <div className="grid sm:grid-cols-2 gap-4 sm:gap-5">
+   997→      {wallets.map((wallet, idx) => {
+   998→        const accent = wallet.iconColor || "#E89947";
+   999→        // Wallet brand name (e.g. ماي كاشي / My Cashy) — localized.
+  1000→        const brandLabel = isAr
+  1001→          ? wallet.walletName || wallet.walletNameEn
+  1002→          : wallet.walletNameEn || wallet.walletName;
+  1003→        // The org name (account holder) — منظمة بلد الخير.
+  1004→        const holderLabel = isAr
+  1005→          ? wallet.accountName || wallet.accountNameEn || ""
+  1006→          : wallet.accountNameEn || wallet.accountName || "";
+  1007→        const copied = copiedKey === `wallet-${idx}`;
+  1008→        return (
+  1009→          <div
+  1010→            key={wallet.id}
+  1011→            className="group rounded-2xl bg-white border border-brand-100 shadow-premium overflow-hidden transition-all duration-300 hover:-translate-y-1 hover:shadow-xl hover:border-gold-200"
+  1012→          >
+  1013→            {/* Gradient header strip (wallet's iconColor or gold) */}
+  1014→            <div
+  1015→              className="h-1.5 w-full"
+  1016→              style={{
+  1017→                background: `linear-gradient(90deg, ${accent} 0%, ${accent}88 100%)`,
+  1018→              }}
+  1019→              aria-hidden
+  1020→            />
+  1021→            <div className="p-4 sm:p-5">
+  1022→              {/* Wallet header: logo (or Smartphone tile) + brand name */}
+  1023→              <div className="flex items-center gap-3 mb-4">
+  1024→                {wallet.logo ? (
+  1025→                  <span
+  1026→                    className="w-12 h-12 rounded-full bg-white shadow-md flex items-center justify-center overflow-hidden flex-shrink-0 ring-2 ring-gold-100"
+  1027→                    style={{ borderColor: accent }}
+  1028→                  >
+  1029→                    <img
+  1030→                      src={wallet.logo}
+  1031→                      alt={brandLabel || ""}
+  1032→                      className="w-9 h-9 object-contain"
+  1033→                      loading="lazy"
+  1034→                    />
+  1035→                  </span>
+  1036→                ) : (
+  1037→                  <span
+  1038→                    className="w-12 h-12 rounded-full bg-white shadow-md flex items-center justify-center flex-shrink-0 ring-2 ring-gold-100"
+  1039→                    style={{ color: accent }}
+  1040→                  >
+  1041→                    <Smartphone className="h-5 w-5" strokeWidth={2.25} />
+  1042→                  </span>
+  1043→                )}
+  1044→                <h4
+  1045→                  className="font-display font-bold text-base sm:text-lg leading-tight flex-1 min-w-0"
+  1046→                  style={{ color: accent }}
+  1047→                >
+  1048→                  <span className="truncate block">{brandLabel}</span>
+  1049→                </h4>
+  1050→              </div>
+  1051→
+  1052→              {/* Account rows — the org name then the wallet number
+  1053→                  DIRECTLY under it, both on the locale's far edge
+  1054→                  (right in Arabic, left in English). */}
+  1055→              <div className="space-y-2.5">
+  1056→                {/* Wallet holder (the org name — not copyable) */}
+  1057→                {holderLabel && (
+  1058→                  <PremiumAccountRow
+  1059→                    label={d.walletHolder}
+  1060→                    value={holderLabel}
+  1061→                    isAr={isAr}
+  1062→                  />
+  1063→                )}
+  1064→                {/* Wallet number — EXACTLY under the holder name,
+  1065→                    copyable, monospaced, far-edge aligned. */}
+  1066→                {wallet.phoneNumber && (
+  1067→                  <PremiumAccountRow
+  1068→                    label={d.walletNumber}
+  1069→                    value={wallet.phoneNumber}
+  1070→                    copyable
+  1071→                    mono
+  1072→                    copied={copied}
+  1073→                    onCopy={() =>
+  1074→                      handleCopy(wallet.phoneNumber || "", `wallet-${idx}`)
+  1075→                    }
+  1076→                    isAr={isAr}
+  1077→                    ariaLabel={t.common.copy}
+  1078→                    copiedLabel={t.common.copied}
+  1079→                  />
+  1080→                )}
+  1081→              </div>
+  1082→            </div>
+  1083→          </div>
+  1084→        );
+  1085→      })}
+  1086→    </div>
+  1087→  );
+  1088→}
+  1089→
+  1090→// ============================================================
+  1091→// OnlinePanel — premium online donation cards
+  1092→// ------------------------------------------------------------
+  1093→// Each provider (PayPal/Stripe) gets a card with the provider's
+  1094→// icon, name, and a "Donate now" button that opens the URL.
+  1095→// Provider's brand color as accent. 2-col grid.
+  1096→// ============================================================
+  1097→function OnlinePanel({
+  1098→  onlines,
+  1099→  isAr,
+  1100→}: {
+  1101→  onlines: DonationAccount[];
+  1102→  isAr: boolean;
+  1103→}) {
+  1104→  const { t } = useLanguage();
+  1105→  const d = t.donate;
+  1106→  return (
+  1107→    <div className="grid sm:grid-cols-2 gap-4 sm:gap-5">
+  1108→      {onlines.map((online) => {
+  1109→        const isPayPal = online.onlineProvider === "PayPal";
+  1110→        // SECURITY (render layer): href must be an absolute
+  1111→        // http(s) URL — anything else (javascript:, data:…)
+  1112→        // renders as a dead "#" link instead of executing.
+  1113→        const safeUrl =
+  1114→          online.onlineUrl && /^https?:\/\//i.test(online.onlineUrl)
+  1115→            ? online.onlineUrl
+  1116→            : "#";
+  1117→        const accent = isPayPal ? "#0070BA" : "#635BFF";
+  1118→        return (
+  1119→          <div
+  1120→            key={online.id}
+  1121→            className="group rounded-2xl bg-white border shadow-premium overflow-hidden transition-all duration-300 hover:-translate-y-1 hover:shadow-xl"
+  1122→            style={{ borderColor: `${accent}40` }}
+  1123→          >
+  1124→            <div
+  1125→              className="h-1.5 w-full"
+  1126→              style={{
+  1127→                background: `linear-gradient(90deg, ${accent} 0%, ${accent}88 100%)`,
+  1128→              }}
+  1129→              aria-hidden
+  1130→            />
+  1131→            <div className="p-4 sm:p-5">
+  1132→              <div className="flex items-center gap-3 mb-4">
+  1133→                <span
+  1134→                  className="w-12 h-12 rounded-2xl flex items-center justify-center flex-shrink-0 shadow-md text-white ring-2 ring-white"
+  1135→                  style={{ background: accent }}
+  1136→                >
+  1137→                  {isPayPal ? (
+  1138→                    <PayPalIcon className="h-6 w-6" />
+  1139→                  ) : (
+  1140→                    <StripeIcon className="h-6 w-6" />
+  1141→                  )}
+  1142→                </span>
+  1143→                <div className="min-w-0 flex-1">
+  1144→                  <div className="font-display font-bold text-sm sm:text-base text-ink truncate">
+  1145→                    {isPayPal ? d.donatePaypal : d.donateStripe}
+  1146→                  </div>
+  1147→                  <div className="text-[11px] text-ink-soft mt-0.5">
+  1148→                    {isPayPal
+  1149→                      ? isAr
+  1150→                        ? "ادفع بأمان عبر PayPal"
+  1151→                        : "Pay securely with PayPal"
+  1152→                      : isAr
+  1153→                        ? "ادفع ببطاقتك البنكية عبر Stripe"
+  1154→                        : "Pay with your bank card via Stripe"}
+  1155→                  </div>
+  1156→                </div>
+  1157→              </div>
+  1158→              <a
+  1159→                href={safeUrl}
+  1160→                target="_blank"
+  1161→                rel="noopener noreferrer"
+  1162→                className="w-full justify-center !py-3 !text-sm flex items-center gap-2 rounded-xl font-bold transition shadow-md hover:shadow-lg"
+  1163→                style={{
+  1164→                  background: `linear-gradient(135deg, ${accent} 0%, ${accent}cc 100%)`,
+  1165→                  color: "#ffffff",
+  1166→                }}
+  1167→              >
+  1168→                {isPayPal ? (
+  1169→                  <PayPalIcon className="h-4 w-4" />
+  1170→                ) : (
+  1171→                  <StripeIcon className="h-4 w-4" />
+  1172→                )}
+  1173→                {d.methodsDonateNow}
+  1174→              </a>
+  1175→            </div>
+  1176→          </div>
+  1177→        );
+  1178→      })}
+  1179→    </div>
+  1180→  );
+  1181→}
+  1182→
+  1183→// ============================================================
+  1184→// PremiumAccountRow — label + value + copy button (bilingual)
+  1185→// ------------------------------------------------------------
+  1186→// Cleaner than the legacy .account-row CSS: explicit Tailwind
+  1187→// tokens, monospaced value (tabular-nums), copy button that flips
+  1188→// to a green "Copied" state with a Check icon. Used by BanksPanel
+  1189→// and WalletsPanel.
+  1190→//
+  1191→// ALIGNMENT CONTRACT (round 23 — user-requested premium fix):
+  1192→// In ARABIC the label, the value and the copy target all hug the
+  1193→// FAR RIGHT edge of the row; in ENGLISH they hug the FAR LEFT.
+  1194→// The subtle trap: numeric values (BBAN / IBAN / phone) render
+  1195→// with dir="ltr" so Latin digits keep their exact order — but
+  1196→// `text-align: start` resolves against the VALUE's own
+  1197→// direction (ltr ⇒ left), which previously pushed the number to
+  1198→// the opposite edge from its right-aligned Arabic label. The fix
+  1199→// is an EXPLICIT physical text-align on the value (right when
+  1200→// isAr, left otherwise) so the number sits EXACTLY under its
+  1201→// label on the same physical edge in both languages.
+  1202→// ============================================================
+  1203→function PremiumAccountRow({
+  1204→  label,
+  1205→  value,
+  1206→  copyable,
+  1207→  copied,
+  1208→  onCopy,
+  1209→  isAr,
+  1210→  ariaLabel,
+  1211→  copiedLabel,
+  1212→  mono,
+  1213→}: {
+  1214→  label: string;
+  1215→  value: string;
+  1216→  copyable?: boolean;
+  1217→  copied?: boolean;
+  1218→  onCopy?: () => void;
+  1219→  isAr?: boolean;
+  1220→  ariaLabel?: string;
+  1221→  copiedLabel?: string;
+  1222→  mono?: boolean;
+  1223→}) {
+  1224→  // Far edge for THIS locale: Arabic ⇒ far right, English ⇒ far
+  1225→  // left. Applied as a physical text-align (not the logical
+  1226→  // `start`) so it survives the dir="ltr" number contexts.
+  1227→  const farEdge = isAr ? "right" : "left";
+  1228→  return (
+  1229→    <div className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-cream/50 border border-brand-50 hover:border-brand-100 transition">
+  1230→      {/* Value container — flex-1 so it takes all available space
+  1231→          (the copy button is flex-shrink-0). The label sits on
+  1232→          top, the value below it, BOTH on the locale's far edge. */}
+  1233→      <div className="min-w-0 flex-1" style={{ textAlign: farEdge }}>
+  1234→        <p className="text-[10px] font-bold text-ink-soft uppercase tracking-wide mb-0.5">
+  1235→          {label}
+  1236→        </p>
+  1237→        <p
+  1238→          className={cn(
+  1239→            "text-sm font-bold text-ink tabular-nums break-words",
+
+[showing lines 540-1239 of 2484; use offset=1240 with limit to continue reading]

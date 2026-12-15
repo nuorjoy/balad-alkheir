@@ -1,0 +1,958 @@
+     1→import { NextRequest, NextResponse } from "next/server";
+     2→import { db } from "@/lib/db";
+     3→import { compareSync, hashSync } from "bcryptjs";
+     4→import { randomBytes, timingSafeEqual, createHmac } from "crypto";
+     5→import {
+     6→  hasPermission,
+     7→  hasAnyPermission,
+     8→  isSystemAdmin,
+     9→  getAdminPermissions,
+    10→  getAdminRoleNames,
+    11→  invalidatePermissionCache,
+    12→} from "@/lib/rbac";
+    13→import { getClientIP, csrfCheck, logSecurity, checkRateLimit } from "@/lib/security";
+    14→import { isIntact } from "@/lib/integrity-verifier";
+    15→import { hashToken, assertSecrets } from "@/lib/crypto-utils";
+    16→
+    17→// Fail fast on missing production secrets — better to crash on boot than
+    18→// to silently fall back to an HMAC key shipped in the source code.
+    19→assertSecrets();
+    20→
+    21→// ============================================================
+    22→// Admin authentication — session-based with HTTP-only cookie
+    23→// ------------------------------------------------------------
+    24→// Sessions are stored in the DB (AdminSession) so they can be
+    25→// inspected/revoked from the admin UI. Each session carries:
+    26→//   - token (opaque random, 256-bit, in httpOnly cookie)
+    27→//   - ipAddress, userAgent, deviceName (parsed)
+    28→//   - createdAt, expiresAt, lastUsedAt, isActive
+    29→//
+    30→// "Remember Me" extends the session to 30 days (vs. 1 day for a
+    31→// regular session). A separate RefreshToken (also DB-stored) is
+    32→// issued on login and may be used by clients to mint a new
+    33→// session after the short-lived one expires.
+    34→//
+    35→// SECURITY notes:
+    36→//   - Session tokens are 32-byte (256-bit) opaque random strings. We do
+    37→//     NOT encode the adminId in the token (that leaked the admin's cuid
+    38→//     + login timestamp to anyone holding the cookie). The session row
+    39→//     is looked up by the unique token alone.
+    40→//   - PINs are stored as bcrypt hashes (cost 10). `hashPin`/`verifyPin`
+    41→//     are the ONLY sanctioned helpers — never compare with `===`.
+    42→//   - `issuePinToken`/`verifyPinToken` implement a short-lived signed
+    43→//     token (5 min) that the frontend must send in the `X-PIN-Token`
+    44→//     header on destructive operations. This closes the client-side-only
+    45→//     PIN guard bypass (direct API calls previously skipped the PIN).
+    46→// ============================================================
+    47→
+    48→export const SESSION_COOKIE = "admin_session";
+    49→export const REFRESH_COOKIE = "admin_refresh";
+    50→
+    51→// Standard session = 1 day. "Remember me" = 30 days.
+    52→const SESSION_MAX_AGE_STANDARD = 60 * 60 * 24; // 1 day
+    53→const SESSION_MAX_AGE_REMEMBER = 60 * 60 * 24 * 30; // 30 days
+    54→const REFRESH_TOKEN_TTL_MS = 1000 * 60 * 60 * 24 * 30; // 30 days
+    55→
+    56→// HMAC key for signing short-lived PIN-verified tokens. Rotating this
+    57→// invalidates all pending PIN tokens (e.g. on server restart).
+    58→// SECURITY: strict env requirement in EVERY environment — the historical
+    59→// dev fallback constant ("dev-pin-token-secret-change-in-prod") was removed
+    60→// because a fallback secret silently weakens every issued PIN token.
+    61→// assertSecrets() at module load guarantees the env vars are present and
+    62→// non-placeholder, so the empty-string branch is unreachable in practice.
+    63→const PIN_TOKEN_SECRET =
+    64→  process.env.PIN_TOKEN_SECRET || process.env.NEXTAUTH_SECRET || "";
+    65→const PIN_TOKEN_TTL_MS = 5 * 60 * 1000; // 5 minutes
+    66→
+    67→// ---------- Session token format ----------
+    68→// 256-bit opaque random hex string. The session row is looked up by the
+    69→// unique token; we do NOT encode the adminId in the token.
+    70→function createSessionToken(): string {
+    71→  return randomBytes(32).toString("hex");
+    72→}
+    73→
+    74→// ---------- Password helpers (bcrypt) ----------
+    75→// Cost 12 — the OWASP 2025 recommendation for a balance of security and
+    76→// responsiveness. Successful logins on a cost-10 hash are transparently
+    77→// re-hashed at cost 12 (see `authenticateAdmin`).
+    78→const BCRYPT_COST = 12;
+    79→export function hashPassword(password: string): string {
+    80→  return hashSync(password, BCRYPT_COST);
+    81→}
+    82→
+    83→export function verifyPassword(password: string, hash: string): boolean {
+    84→  try {
+    85→    return compareSync(password, hash);
+    86→  } catch {
+    87→    return false;
+    88→  }
+    89→}
+    90→
+    91→/** Returns true if the given hash uses a cost factor lower than the current
+    92→ * standard. Used to trigger transparent re-hashing on successful login. */
+    93→export function needsRehash(hash: string): boolean {
+    94→  // bcrypt hashes start with `$2a$XX$` / `$2b$XX$` / `$2y$XX$` where XX is
+    95→  // the two-digit cost. Parse it out and compare to BCRYPT_COST.
+    96→  const m = /^\$2[aby]\$(\d{2})\$/.exec(hash);
+    97→  if (!m) return true;
+    98→  return parseInt(m[1], 10) < BCRYPT_COST;
+    99→}
+   100→
+   101→// ---------- PIN helpers (bcrypt — constant-time) ----------
+   102→// The `pin` column stores a bcrypt hash. The default seed value is
+   103→// bcrypt("123456"); admins are FORCED to change it on first sensitive
+   104→// action (see `requirePinVerified` below).
+   105→export function hashPin(pin: string): string {
+   106→  return hashSync(pin, BCRYPT_COST);
+   107→}
+   108→
+   109→export function verifyPin(pin: string, hash: string): boolean {
+   110→  try {
+   111→    return compareSync(pin, hash);
+   112→  } catch {
+   113→    return false;
+   114→  }
+   115→}
+   116→
+   117→// ---------- PIN-verified operation token (server-side PIN guard) ----------
+   118→// After a successful /verify-pin call, the server issues a short-lived
+   119→// signed token. Destructive endpoints call `requirePinVerified(req)` to
+   120→// enforce it, so direct API calls without the PIN dialog are rejected.
+   121→//
+   122→// Token format: `${adminId}.${exp}.${hmac}`  where hmac = HMAC-SHA256(secret, `${adminId}.${exp}`)
+   123→export function issuePinToken(adminId: string): string {
+   124→  const exp = Date.now() + PIN_TOKEN_TTL_MS;
+   125→  const payload = `${adminId}.${exp}`;
+   126→  const mac = createHmac("sha256", PIN_TOKEN_SECRET)
+   127→    .update(payload)
+   128→    .digest("hex");
+   129→  return `${payload}.${mac}`;
+   130→}
+   131→
+   132→export function verifyPinToken(token: string | null | undefined, adminId: string): boolean {
+   133→  if (!token) return false;
+   134→  const parts = token.split(".");
+   135→  if (parts.length !== 3) return false;
+   136→  const [tid, expStr, mac] = parts;
+   137→  if (tid !== adminId) return false;
+   138→  const exp = Number(expStr);
+   139→  if (!Number.isFinite(exp) || exp < Date.now()) return false;
+   140→  const payload = `${tid}.${expStr}`;
+   141→  const expected = createHmac("sha256", PIN_TOKEN_SECRET)
+   142→    .update(payload)
+   143→    .digest("hex");
+   144→  // Constant-time compare to prevent MAC oracle attacks.
+   145→  try {
+   146→    const a = Buffer.from(mac, "hex");
+   147→    const b = Buffer.from(expected, "hex");
+   148→    if (a.length !== b.length) return false;
+   149→    return timingSafeEqual(a, b);
+   150→  } catch {
+   151→    return false;
+   152→  }
+   153→}
+   154→
+   155→/**
+   156→ * Helper for destructive endpoints: requires BOTH the admin session AND
+   157→ * a valid, recent `X-PIN-Token` header matching the admin's id.
+   158→ * Returns `{ admin, response: null }` on success or `{ admin: null, response }`.
+   159→ *
+   160→ * SECURITY: also rejects the request if the admin is still using the
+   161→ * default PIN (`pinChangedAt === null`). This closes the "stolen cookie +
+   162→ * default PIN" escalation path — the PIN token alone is not enough; the
+   163→ * admin must have actually rotated their PIN at least once.
+   164→ */
+   165→export async function requirePinVerified(req: NextRequest) {
+   166→  const { admin, response } = await requireAdmin(req);
+   167→  if (response) return { admin: null as null, response };
+   168→
+   169→  // CSRF defense-in-depth: state-changing mutations must be same-origin.
+   170→  const csrf = csrfCheck(req);
+   171→  if (csrf) return { admin: null as null, response: csrf };
+   172→
+   173→  // Enforce PIN rotation: an admin still on the default `123456` PIN
+   174→  // cannot perform destructive operations even with a valid PIN token.
+   175→  // We need to read pinChangedAt from the DB (not in the default select).
+   176→  const adminRow = await db.admin.findUnique({
+   177→    where: { id: admin!.id },
+   178→    select: { pinChangedAt: true },
+   179→  });
+   180→  if (!adminRow || adminRow.pinChangedAt === null) {
+   181→    return {
+   182→      admin: null as null,
+   183→      response: NextResponse.json(
+   184→        {
+   185→          error: "You must change your default PIN before performing this action.",
+   186→          code: "PIN_MUST_CHANGE",
+   187→        },
+   188→        { status: 403 }
+   189→      ),
+   190→    };
+   191→  }
+   192→
+   193→  const pinToken = req.headers.get("x-pin-token");
+   194→  if (!verifyPinToken(pinToken, admin!.id)) {
+   195→    return {
+   196→      admin: null as null,
+   197→      response: NextResponse.json(
+   198→        { error: "PIN confirmation required", code: "PIN_REQUIRED" },
+   199→        { status: 403 }
+   200→      ),
+   201→    };
+   202→  }
+   203→  return { admin, response: null as null };
+   204→}
+   205→
+   206→// ---------- Refresh tokens ----------
+   207→export function generateRefreshToken(): string {
+   208→  return randomBytes(32).toString("hex");
+   209→}
+   210→
+   211→// ---------- User-agent parser ----------
+   212→/**
+   213→ * Parse a User-Agent header into a short human-readable label
+   214→ * like "Chrome on Windows" / "Safari on iOS".
+   215→ */
+   216→export function parseUserAgent(ua: string): string {
+   217→  if (!ua) return "Unknown on Unknown";
+   218→
+   219→  let browser = "Unknown";
+   220→  let os = "Unknown";
+   221→
+   222→  // Order matters — check Edge/Opera before Chrome (they share the
+   223→  // Chrome token in their UAs).
+   224→  if (ua.includes("Edg/")) browser = "Edge";
+   225→  else if (ua.includes("OPR/") || ua.includes("Opera")) browser = "Opera";
+   226→  else if (ua.includes("Firefox")) browser = "Firefox";
+   227→  else if (ua.includes("Chrome")) browser = "Chrome";
+   228→  else if (ua.includes("Safari")) browser = "Safari";
+   229→
+   230→  if (ua.includes("Windows")) os = "Windows";
+   231→  else if (ua.includes("iPhone") || ua.includes("iPad")) os = "iOS";
+   232→  else if (ua.includes("Mac")) os = "macOS";
+   233→  else if (ua.includes("Android")) os = "Android";
+   234→  else if (ua.includes("Linux")) os = "Linux";
+   235→
+   236→  return `${browser} on ${os}`;
+   237→}
+   238→
+   239→// ---------- Admin lookup (supports email OR username) ----------
+   240→export async function authenticateAdmin(login: string, password: string) {
+   241→  const normalized = login.trim().toLowerCase();
+   242→  // Try email first, then username
+   243→  const admin = await db.admin.findFirst({
+   244→    where: {
+   245→      OR: [
+   246→        { email: normalized },
+   247→        { username: normalized },
+   248→      ],
+   249→    },
+   250→  });
+   251→  if (!admin || !admin.isActive) return null;
+   252→  if (!verifyPassword(password, admin.passwordHash)) return null;
+   253→
+   254→  // Transparent re-hash: if the stored hash uses a lower cost factor than
+   255→  // the current standard, replace it with a fresh cost-12 hash now that
+   256→  // we know the password is correct. Non-blocking — best-effort.
+   257→  if (needsRehash(admin.passwordHash)) {
+   258→    db.admin
+   259→      .update({
+   260→        where: { id: admin.id },
+   261→        data: { passwordHash: hashPassword(password) },
+   262→      })
+   263→      .catch(() => {
+   264→        /* non-critical — next login will retry */
+   265→      });
+   266→  }
+   267→
+   268→  await db.admin.update({
+   269→    where: { id: admin.id },
+   270→    data: { lastLoginAt: new Date() },
+   271→  });
+   272→
+   273→  return admin;
+   274→}
+   275→
+   276→// ---------- Session cookie helpers ----------
+   277→
+   278→/**
+   279→ * True when the request arrived over TLS — either directly or via
+   280→ * the trusted reverse proxy (`X-Forwarded-Proto: https`, which our
+   281→ * Caddy gateway sets from the real connection scheme).
+   282→ *
+   283→ * SECURITY (cookie hardening): auth cookies carry the `Secure` flag
+   284→ * in production AND whenever the actual connection is HTTPS (e.g.
+   285→ * a preview/production deployment served through an HTTPS gateway
+   286→ * while NODE_ENV is still `development`). The browser then refuses
+   287→ * to send them over plain HTTP. Plain-HTTP dev (localhost) keeps a
+   288→ * non-Secure cookie so login still works out of the box.
+   289→ */
+   290→export function isHttpsRequest(req: NextRequest): boolean {
+   291→  const proto = req.headers
+   292→    .get("x-forwarded-proto")
+   293→    ?.split(",")
+   294→    .map((s) => s.trim().toLowerCase())
+   295→    .find(Boolean);
+   296→  if (proto) return proto === "https";
+   297→  // No proxy header — use Next's own URL scheme (direct access).
+   298→  try {
+   299→    return req.nextUrl.protocol === "https:";
+   300→  } catch {
+   301→    return false;
+   302→  }
+   303→}
+   304→
+   305→/**
+   306→ * Set the session cookie AND persist a session row in the DB.
+   307→ * If `remember` is true, the session lasts 30 days; otherwise 1 day.
+   308→ */
+   309→export async function setSessionCookie(
+   310→  res: NextResponse,
+   311→  adminId: string,
+   312→  opts?: {
+   313→    remember?: boolean;
+   314→    ipAddress?: string;
+   315→    userAgent?: string;
+   316→    /** Set when the client connection is HTTPS — forces the Secure
+   317→     *  flag even outside production (see isHttpsRequest). */
+   318→    secureConnection?: boolean;
+   319→  }
+   320→): Promise<{ token: string; sessionId: string; expiresAt: Date }> {
+   321→  const remember = opts?.remember ?? false;
+   322→  const maxAge = remember
+   323→    ? SESSION_MAX_AGE_REMEMBER
+   324→    : SESSION_MAX_AGE_STANDARD;
+   325→  const token = createSessionToken();
+   326→  const expiresAt = new Date(Date.now() + maxAge * 1000);
+   327→  const userAgent = opts?.userAgent ?? null;
+   328→  const deviceName = userAgent ? parseUserAgent(userAgent) : null;
+   329→
+   330→  // SECURITY: store only the HMAC of the token in the DB so a DB-only
+   331→  // attacker cannot forge a session cookie. The cookie carries the raw
+   332→  // token; lookups hash it first (see getAdminFromRequest / logout).
+   333→  const session = await db.adminSession.create({
+   334→    data: {
+   335→      adminId,
+   336→      token: hashToken(token),
+   337→      ipAddress: opts?.ipAddress ?? null,
+   338→      userAgent,
+   339→      deviceName,
+   340→      expiresAt,
+   341→      isActive: true,
+   342→      lastUsedAt: new Date(),
+   343→    },
+   344→  });
+   345→
+   346→  res.cookies.set(SESSION_COOKIE, token, {
+   347→    httpOnly: true,
+   348→    secure:
+   349→      process.env.NODE_ENV === "production" || !!opts?.secureConnection,
+   350→    sameSite: "strict",
+   351→    path: "/",
+   352→    maxAge,
+   353→  });
+   354→
+   355→  return { token, sessionId: session.id, expiresAt };
+   356→}
+   357→
+   358→/**
+   359→ * Set the refresh-token cookie AND persist a RefreshToken row.
+   360→ * Refresh tokens are independent of sessions so a client can mint
+   361→ * a new session after the short-lived one expires.
+   362→ */
+   363→export async function setRefreshCookie(
+   364→  res: NextResponse,
+   365→  adminId: string,
+   366→  opts?: { ipAddress?: string; userAgent?: string; secureConnection?: boolean }
+   367→): Promise<string> {
+   368→  const token = generateRefreshToken();
+   369→  // SECURITY: store only the HMAC of the refresh token in the DB so a
+   370→  // DB-only attacker cannot mint refresh tokens.
+   371→  await db.refreshToken.create({
+   372→    data: {
+   373→      adminId,
+   374→      token: hashToken(token),
+   375→      expiresAt: new Date(Date.now() + REFRESH_TOKEN_TTL_MS),
+   376→      isRevoked: false,
+   377→      ipAddress: opts?.ipAddress ?? null,
+   378→      userAgent: opts?.userAgent ?? null,
+   379→    },
+   380→  });
+   381→
+   382→  res.cookies.set(REFRESH_COOKIE, token, {
+   383→    httpOnly: true,
+   384→    secure:
+   385→      process.env.NODE_ENV === "production" || !!opts?.secureConnection,
+   386→    sameSite: "strict",
+   387→    path: "/",
+   388→    maxAge: REFRESH_TOKEN_TTL_MS / 1000,
+   389→  });
+   390→
+   391→  return token;
+   392→}
+   393→
+   394→export function clearSessionCookie(
+   395→  res: NextResponse,
+   396→  secureConnection?: boolean
+   397→): void {
+   398→  const secure = process.env.NODE_ENV === "production" || !!secureConnection;
+   399→  res.cookies.set(SESSION_COOKIE, "", {
+   400→    httpOnly: true,
+   401→    secure,
+   402→    sameSite: "strict",
+   403→    path: "/",
+   404→    maxAge: 0,
+   405→  });
+   406→  res.cookies.set(REFRESH_COOKIE, "", {
+   407→    httpOnly: true,
+   408→    secure,
+   409→    sameSite: "strict",
+   410→    path: "/",
+   411→    maxAge: 0,
+   412→  });
+   413→}
+   414→
+   415→// ---------- IP whitelist enforcement (Node.js runtime) ----------
+   416→// The middleware can't do this (Edge runtime can't reach Prisma), so
+   417→// enforcement lives here in `getAdminFromRequest`. A 60-second
+   418→// in-memory cache avoids re-querying the Setting + IpWhitelist tables
+   419→// on every authenticated request.
+   420→//
+   421→// Behavior:
+   422→//   - If `ip_whitelist_enabled` is false → allow (cache the negative).
+   423→//   - If enabled but the active-IP set is empty → allow (the UI warns
+   424→//     the admin; enforcing here would lock everyone out).
+   425→//   - If enabled AND the active-IP set is non-empty → the request IP
+   426→//     must be in the set. Loopback / "unknown" IPs always pass so dev
+   427→//     probes and health checks keep working.
+   428→//
+   429→// On a cache miss we re-fetch. Mutations in /api/admin/ip-whitelist/**
+   430→// call `invalidateIpWhitelistCache()` so changes take effect immediately.
+   431→
+   432→export class IpBlockedError extends Error {
+   433→  readonly ip: string;
+   434→  constructor(ip: string) {
+   435→    super("IP_BLOCKED");
+   436→    this.name = "IpBlockedError";
+   437→    this.ip = ip;
+   438→  }
+   439→}
+   440→
+   441→interface IpWhitelistCacheEntry {
+   442→  enabled: boolean;
+   443→  ips: Set<string>;
+   444→  expiresAt: number;
+   445→}
+   446→
+   447→let ipWhitelistCache: IpWhitelistCacheEntry = {
+   448→  enabled: false,
+   449→  ips: new Set<string>(),
+   450→  expiresAt: 0,
+   451→};
+   452→
+   453→const IP_WHITELIST_CACHE_TTL_MS = 60_000; // 60 seconds
+   454→
+   455→// Loopback / undeterminable IPs always pass — otherwise dev probes,
+   456→// health checks, and `next dev` (where req.ip is often absent) would
+   457→// be locked out the moment the whitelist is enabled.
+   458→//
+   459→// SECURITY: "unknown" is NOT in this set. If `getClientIP` cannot
+   460→// determine the request IP (e.g. the request bypassed the trusted
+   461→// proxy and the runtime didn't set `req.ip`), the IP whitelist treats
+   462→// it as untrusted. This closes a bypass where a malformed
+   463→// `X-Forwarded-For` header forced `getClientIP` to return "unknown",
+   464→// which would then sail past the whitelist. Genuine loopback traffic
+   465→// is explicitly enumerated below.
+   466→const IP_BYPASS = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
+   467→
+   468→async function refreshIpWhitelistCache(): Promise<IpWhitelistCacheEntry> {
+   469→  const now = Date.now();
+   470→  if (ipWhitelistCache.expiresAt > now) {
+   471→    return ipWhitelistCache;
+   472→  }
+   473→  try {
+   474→    const [settingRow, ipRows] = await Promise.all([
+   475→      db.setting.findUnique({ where: { key: "ip_whitelist_enabled" } }),
+   476→      db.ipWhitelist.findMany({
+   477→        where: { isActive: true },
+   478→        select: { ipAddress: true },
+   479→      }),
+   480→    ]);
+   481→    const enabled = settingRow?.value === "true";
+   482→    const ips = new Set<string>();
+   483→    for (const row of ipRows) ips.add(row.ipAddress);
+   484→    ipWhitelistCache = { enabled, ips, expiresAt: now + IP_WHITELIST_CACHE_TTL_MS };
+   485→  } catch {
+   486→    // DB error → fail OPEN (don't lock everyone out because the DB is
+   487→    // briefly unreachable). The cache stays at its last known value.
+   488→    ipWhitelistCache = {
+   489→      enabled: ipWhitelistCache.enabled,
+   490→      ips: ipWhitelistCache.ips,
+   491→      expiresAt: now + IP_WHITELIST_CACHE_TTL_MS,
+   492→    };
+   493→  }
+   494→  return ipWhitelistCache;
+   495→}
+   496→
+   497→/**
+   498→ * Force the next request to re-fetch the whitelist from the DB.
+   499→ * Called by /api/admin/ip-whitelist/** after every mutation so the
+   500→ * change takes effect immediately (no 60s lag).
+   501→ */
+   502→export function invalidateIpWhitelistCache(): void {
+   503→  ipWhitelistCache = {
+   504→    enabled: ipWhitelistCache.enabled,
+   505→    ips: ipWhitelistCache.ips,
+   506→    expiresAt: 0,
+   507→  };
+   508→}
+   509→
+   510→/**
+   511→ * Check whether the request IP is allowed under the current whitelist
+   512→ * configuration. Throws `IpBlockedError` if the whitelist is enabled,
+   513→ * non-empty, and the request IP is not in the active set.
+   514→ */
+   515→async function enforceIpWhitelist(req: NextRequest): Promise<void> {
+   516→  const cache = await refreshIpWhitelistCache();
+   517→  if (!cache.enabled) return;
+   518→  if (cache.ips.size === 0) return; // fail-open: avoid lockout
+   519→  const ip = getClientIP(req);
+   520→  if (IP_BYPASS.has(ip)) return;
+   521→  // Also accept the IPv6-mapped form of any whitelisted IPv4.
+   522→  if (cache.ips.has(ip)) return;
+   523→  if (ip.startsWith("::ffff:") && cache.ips.has(ip.replace(/^::ffff:/, ""))) return;
+   524→  throw new IpBlockedError(ip);
+   525→}
+   526→
+   527→// ---------- Admin retrieval from request ----------
+   528→/**
+   529→ * Look up the admin attached to a request. Touches the session's
+   530→ * `lastUsedAt` (throttled to once per 5 minutes) so the sessions list
+   531→ * reflects real activity without write-per-read amplification on SQLite.
+   532→ * Returns null if the cookie is missing, the session is unknown /
+   533→ * expired / revoked, or the admin is inactive.
+   534→ *
+   535→ * The returned object includes `roles` (role names) and
+   536→ * `permissions` (effective permission set) so handlers can do
+   537→ * RBAC checks without a second DB round-trip.
+   538→ */
+   539→const LAST_USED_AT_THROTTLE_MS = 5 * 60 * 1000; // 5 minutes
+   540→
+   541→export async function getAdminFromRequest(req: NextRequest) {
+   542→  const token = req.cookies.get(SESSION_COOKIE)?.value;
+   543→  if (!token) return null;
+   544→
+   545→  try {
+   546→    // Hash the cookie token before lookup — the DB stores only the HMAC.
+   547→    const tokenHash = hashToken(token);
+   548→    const session = await db.adminSession.findUnique({
+   549→      where: { token: tokenHash },
+   550→      select: {
+   551→        id: true,
+   552→        adminId: true,
+   553→        isActive: true,
+   554→        expiresAt: true,
+   555→        lastUsedAt: true,
+   556→      },
+   557→    });
+   558→
+   559→    if (!session || !session.isActive) return null;
+   560→    if (session.expiresAt.getTime() < Date.now()) return null;
+   561→
+   562→    // Look up the admin via the session row (the token no longer carries
+   563→    // the adminId, so we trust the DB record).
+   564→    // NOTE: passwordHash is included for the SERVER-SIDE default-password
+   565→    // rotation gate (isUsingDefaultPassword — see requireAdmin). It is
+   566→    // never serialized into any API response: every route builds its own
+   567→    // curated response object (verified — no `...admin` spreads).
+   568→    const admin = await db.admin.findUnique({
+   569→      where: { id: session.adminId },
+   570→      select: {
+   571→        id: true,
+   572→        username: true,
+   573→        nameAr: true,
+   574→        nameEn: true,
+   575→        title: true,
+   576→        titleEn: true,
+   577→        address: true,
+   578→        dateOfBirth: true,
+   579→        gender: true,
+   580→        phone: true,
+   581→        email: true,
+   582→        photo: true,
+   583→        isActive: true,
+   584→        passwordHash: true,
+   585→      },
+   586→    });
+   587→    if (!admin || !admin.isActive) return null;
+   588→
+   589→    // ---------- IP whitelist enforcement ----------
+   590→    // Done AFTER the admin is confirmed valid (so an unauthenticated
+   591→    // request still gets 401, not 403 IP_BLOCKED — avoids leaking
+   592→    // information about the auth state). Throws IpBlockedError if the
+   593→    // request IP is not in the active whitelist.
+   594→    await enforceIpWhitelist(req);
+   595→
+   596→    // ---------- Integrity gate ----------
+   597→    // Refuse to authenticate if the system integrity is compromised.
+   598→    // This is the AUTH-LAYER lockdown gate (the DB layer has its own
+   599→    // gate in db.ts). Looks like a stale session to the caller (401)
+   600→    // so an attacker probing the system doesn't learn the real reason.
+   601→    if (!isIntact()) return null;
+   602→
+   603→    // Touch lastUsedAt — but only if it hasn't been touched in the last
+   604→    // 5 minutes. This avoids a write-per-read on every authenticated
+   605→    // request (SQLite's single-writer lock makes that a real bottleneck).
+   606→    const now = Date.now();
+   607→    if (!session.lastUsedAt || now - session.lastUsedAt.getTime() > LAST_USED_AT_THROTTLE_MS) {
+   608→      db.adminSession
+   609→        .update({
+   610→          where: { id: session.id },
+   611→          data: { lastUsedAt: new Date() },
+   612→        })
+   613→        .catch(() => {
+   614→          /* ignore — non-critical */
+   615→        });
+   616→    }
+   617→
+   618→    const [roles, permissions] = await Promise.all([
+   619→      getAdminRoleNames(admin.id),
+   620→      getAdminPermissions(admin.id),
+   621→    ]);
+   622→
+   623→    return {
+   624→      ...admin,
+   625→      sessionId: session.id,
+   626→      roles,
+   627→      permissions: Array.from(permissions),
+   628→    };
+   629→  } catch (err) {
+   630→    // Re-throw IP-blocked so callers can surface a 403 instead of 401.
+   631→    if (err instanceof IpBlockedError) throw err;
+   632→    return null;
+   633→  }
+   634→}
+   635→
+   636→// ---------- Auth + permission helpers ----------
+   637→
+   638→/** 403 response for IP-whitelist violations. Surfaces the blocked IP so
+   639→ * the admin UI can show a helpful message. */
+   640→function ipBlockedResponse(ip: string) {
+   641→  return NextResponse.json(
+   642→    {
+   643→      error: "Your IP address is not in the admin whitelist.",
+   644→      code: "IP_BLOCKED",
+   645→      ip,
+   646→    },
+   647→    { status: 403 }
+   648→  );
+   649→}
+   650→
+   651→// Generic admin-API rate ceiling — Defense-in-Depth applied at the
+   652→// shared auth chokepoint so EVERY admin route (even ones that forget
+   653→// a route-local limiter) is bounded:
+   654→//   - per-IP (pre-auth): stops unauthenticated hammering / session
+   655→//     token brute-forcing through the shared gate.
+   656→//   - per-admin (post-auth): stops a compromised low-priv account
+   657→//     from scraping at full speed.
+   658→// 300/min per IP and 240/min per admin are far above any real UI
+   659→// usage (a panel page fires 1-3 requests) yet block scripted abuse.
+   660→const ADMIN_GATE_IP_MAX = 300;
+   661→const ADMIN_GATE_ADMIN_MAX = 240;
+   662→
+   663→function adminGateResponse(retryAfter: number): NextResponse {
+   664→  return NextResponse.json(
+   665→    { error: "Too many requests. Please try again later." },
+   666→    { status: 429, headers: { "Retry-After": String(retryAfter) } }
+   667→  );
+   668→}
+   669→
+   670→// ---------- Default-password rotation gate (server-enforced) ----------
+   671→// Seed accounts ship with the KNOWN password "admin123". The PIN has a
+   672→// server-side MUST_CHANGE gate (requirePinVerified); the password now has
+   673→// the same one: while the hash still verifies against the default, every
+   674→// admin API call outside the exempt auth paths returns
+   675→// 403 { code: "PASSWORD_MUST_CHANGE" }. This closes the "operator never
+   676→// rotated the seeded password" takeover path — a default-password admin
+   677→// retains NO data access until the password is rotated.
+   678→export const DEFAULT_ADMIN_PASSWORD = "admin123";
+   679→
+   680→// bcrypt verify is expensive (~100ms at cost 12) — cache the result per
+   681→// password-hash so each unique hash is verified at most once per process.
+   682→// Keyed by hash (not adminId): a password change naturally produces a
+   683→// cache miss and re-verification, so enforcement is immediate.
+   684→const defaultPasswordCache = new Map<string, boolean>();
+   685→
+   686→export function isUsingDefaultPassword(passwordHash: string): boolean {
+   687→  const cached = defaultPasswordCache.get(passwordHash);
+   688→  if (cached !== undefined) return cached;
+   689→  const isDefault = verifyPassword(DEFAULT_ADMIN_PASSWORD, passwordHash);
+   690→  // Bound the cache (defensive — one entry per unique hash in use).
+   691→  if (defaultPasswordCache.size > 256) defaultPasswordCache.clear();
+   692→  defaultPasswordCache.set(passwordHash, isDefault);
+   693→  return isDefault;
+   694→}
+   695→
+   696→// Endpoints that must stay reachable while the default password is still
+   697→// in effect: the auth-management endpoints (login/logout/refresh/me/
+   698→// change-password all live under /api/admin/auth/*) and verify-pin (the
+   699→// change-password dialog performs a PIN check — without this exemption
+   700→// the rotation flow would deadlock against its own gate).
+   701→const PASSWORD_ROTATION_EXEMPT_PATHS = [
+   702→  "/api/admin/auth/",
+   703→  "/api/admin/verify-pin",
+   704→];
+   705→
+   706→function isPasswordRotationExempt(pathname: string): boolean {
+   707→  return PASSWORD_ROTATION_EXEMPT_PATHS.some(
+   708→    (p) => pathname === p || pathname.startsWith(p + "/")
+   709→  );
+   710→}
+   711→
+   712→function passwordRotationResponse(): NextResponse {
+   713→  return NextResponse.json(
+   714→    {
+   715→      error: "You must change the default password before continuing",
+   716→      code: "PASSWORD_MUST_CHANGE",
+   717→    },
+   718→    { status: 403 }
+   719→  );
+   720→}
+   721→
+   722→function enforcePasswordRotation(
+   723→  req: NextRequest,
+   724→  admin: { id: string; passwordHash: string }
+   725→): NextResponse | null {
+   726→  const pathname = req.nextUrl?.pathname || "";
+   727→  if (isPasswordRotationExempt(pathname)) return null;
+   728→  if (!isUsingDefaultPassword(admin.passwordHash)) return null;
+   729→  logSecurity("DEFAULT_PASSWORD_BLOCK", {
+   730→    path: pathname,
+   731→    method: req.method,
+   732→    adminId: admin.id,
+   733→  });
+   734→  return passwordRotationResponse();
+   735→}
+   736→
+   737→/**
+   738→ * Shared gate for routes that authenticate via `getAdminFromRequest`
+   739→ * DIRECTLY (bypassing requireAdmin/requirePermission, where the same
+   740→ * check already runs). Insert right after the admin-null check:
+   741→ *
+   742→ *   const block = blockDefaultPasswordAdmin(admin);
+   743→ *   if (block) return block;
+   744→ *
+   745→ * Closes the "default-password admin still manages sessions / admins
+   746→ * / IP whitelist / 2FA / PIN" paths — everything except the exempt
+   747→ * auth-management endpoints refuses until the password is rotated.
+   748→ */
+   749→export function blockDefaultPasswordAdmin(
+   750→  admin: { passwordHash?: string } | null
+   751→): NextResponse | null {
+   752→  if (!admin?.passwordHash) return null;
+   753→  if (!isUsingDefaultPassword(admin.passwordHash)) return null;
+   754→  return passwordRotationResponse();
+   755→}
+   756→
+   757→export async function requireAdmin(req: NextRequest) {
+   758→  // CSRF defense-in-depth: reject cross-origin state-changing requests.
+   759→  // SameSite=Strict cookies block most CSRF, but older browsers + subdomain
+   760→  // attacks can bypass it. Same-origin requests from the admin UI pass this
+   761→  // check transparently — no contract change.
+   762→  if (req.method !== "GET" && req.method !== "HEAD") {
+   763→    const csrf = csrfCheck(req);
+   764→    if (csrf) return { admin: null as null, response: csrf };
+   765→  }
+   766→
+   767→  // Generic per-IP ceiling (pre-auth — also covers token brute-force).
+   768→  const ipCeiling = checkRateLimit(`admin:gate-ip:${getClientIP(req)}`, {
+   769→    windowMs: 60_000,
+   770→    max: ADMIN_GATE_IP_MAX,
+   771→  });
+   772→  if (!ipCeiling.allowed) {
+   773→    logSecurity("ADMIN_GATE_RATE_LIMIT", {
+   774→      path: req.nextUrl?.pathname,
+   775→      scope: "ip",
+   776→    });
+   777→    return { admin: null as null, response: adminGateResponse(60) };
+   778→  }
+   779→  let admin;
+   780→  try {
+   781→    admin = await getAdminFromRequest(req);
+   782→  } catch (err) {
+   783→    if (err instanceof IpBlockedError) {
+   784→      return { admin: null as null, response: ipBlockedResponse(err.ip) };
+   785→    }
+   786→    throw err;
+   787→  }
+   788→  if (!admin) {
+   789→    return {
+   790→      admin: null as null,
+   791→      response: NextResponse.json(
+   792→        { error: "Unauthorized", code: "UNAUTHORIZED" },
+   793→        { status: 401 }
+   794→      ),
+   795→    };
+   796→  }
+   797→
+   798→  // Generic per-admin ceiling (post-auth).
+   799→  const adminCeiling = checkRateLimit(`admin:gate-id:${admin.id}`, {
+   800→    windowMs: 60_000,
+   801→    max: ADMIN_GATE_ADMIN_MAX,
+   802→  });
+   803→  if (!adminCeiling.allowed) {
+   804→    logSecurity("ADMIN_GATE_RATE_LIMIT", {
+   805→      path: req.nextUrl?.pathname,
+   806→      scope: "admin",
+   807→    });
+   808→    return { admin: null as null, response: adminGateResponse(60) };
+   809→  }
+   810→
+   811→  // SECURITY: default-password rotation gate (see enforcePasswordRotation).
+   812→  const rotationBlock = enforcePasswordRotation(req, admin);
+   813→  if (rotationBlock) {
+   814→    return { admin: null as null, response: rotationBlock };
+   815→  }
+   816→
+   817→  return { admin, response: null as null };
+   818→}
+   819→
+   820→/**
+   821→ * Check auth + a single permission. Returns either `{ admin, response: null }`
+   822→ * on success or `{ admin: null, response }` on failure (401 or 403).
+   823→ */
+   824→export async function requirePermission(
+   825→  req: NextRequest,
+   826→  permission: string
+   827→) {
+   828→  // CSRF defense-in-depth (see requireAdmin).
+   829→  if (req.method !== "GET" && req.method !== "HEAD") {
+   830→    const csrf = csrfCheck(req);
+   831→    if (csrf) return { admin: null as null, response: csrf };
+   832→  }
+   833→  let admin;
+   834→  try {
+   835→    admin = await getAdminFromRequest(req);
+   836→  } catch (err) {
+   837→    if (err instanceof IpBlockedError) {
+   838→      return { admin: null as null, response: ipBlockedResponse(err.ip) };
+   839→    }
+   840→    throw err;
+   841→  }
+   842→  if (!admin) {
+   843→    return {
+   844→      admin: null as null,
+   845→      response: NextResponse.json(
+   846→        { error: "Unauthorized", code: "UNAUTHORIZED" },
+   847→        { status: 401 }
+   848→      ),
+   849→    };
+   850→  }
+   851→  // SECURITY: default-password rotation gate (see enforcePasswordRotation).
+   852→  const rotationBlock = enforcePasswordRotation(req, admin);
+   853→  if (rotationBlock) {
+   854→    return { admin: null as null, response: rotationBlock };
+   855→  }
+   856→  const allowed = await hasPermission(admin.id, permission);
+   857→  if (!allowed) {
+   858→    // Security event: an authenticated admin attempted an operation
+   859→    // their role does not grant (RBAC boundary hit).
+   860→    logSecurity("AUTHZ_DENIED", {
+   861→      path: req.nextUrl?.pathname,
+   862→      method: req.method,
+   863→      permission,
+   864→      adminId: admin.id,
+   865→    });
+   866→    return {
+   867→      admin: null as null,
+   868→      response: NextResponse.json(
+   869→        {
+   870→          error: "Forbidden",
+   871→          code: "FORBIDDEN",
+   872→          required: permission,
+   873→        },
+   874→        { status: 403 }
+   875→      ),
+   876→    };
+   877→  }
+   878→  return { admin, response: null as null };
+   879→}
+   880→
+   881→/**
+   882→ * Check auth + ANY of the given permissions.
+   883→ */
+   884→export async function requireAnyPermission(
+   885→  req: NextRequest,
+   886→  permissions: string[]
+   887→) {
+   888→  // CSRF defense-in-depth (see requireAdmin).
+   889→  if (req.method !== "GET" && req.method !== "HEAD") {
+   890→    const csrf = csrfCheck(req);
+   891→    if (csrf) return { admin: null as null, response: csrf };
+   892→  }
+   893→  let admin;
+   894→  try {
+   895→    admin = await getAdminFromRequest(req);
+   896→  } catch (err) {
+   897→    if (err instanceof IpBlockedError) {
+   898→      return { admin: null as null, response: ipBlockedResponse(err.ip) };
+   899→    }
+   900→    throw err;
+   901→  }
+   902→  if (!admin) {
+   903→    return {
+   904→      admin: null as null,
+   905→      response: NextResponse.json(
+   906→        { error: "Unauthorized", code: "UNAUTHORIZED" },
+   907→        { status: 401 }
+   908→      ),
+   909→    };
+   910→  }
+   911→  // SECURITY: default-password rotation gate (see enforcePasswordRotation).
+   912→  const rotationBlock = enforcePasswordRotation(req, admin);
+   913→  if (rotationBlock) {
+   914→    return { admin: null as null, response: rotationBlock };
+   915→  }
+   916→  const allowed = await hasAnyPermission(admin.id, permissions);
+   917→  if (!allowed) {
+   918→    return {
+   919→      admin: null as null,
+   920→      response: NextResponse.json(
+   921→        { error: "Forbidden", code: "FORBIDDEN" },
+   922→        { status: 403 }
+   923→      ),
+   924→    };
+   925→  }
+   926→  return { admin, response: null as null };
+   927→}
+   928→
+   929→/**
+   930→ * Backward-compat helper for routes that previously checked
+   931→ * `admin.role === "SUPER_ADMIN"`. Now resolves through the RBAC
+   932→ * system — admins with the `system_admin` role pass.
+   933→ */
+   934→export async function requireSuperAdmin(req: NextRequest) {
+   935→  // CSRF defense-in-depth (see requireAdmin).
+   936→  if (req.method !== "GET" && req.method !== "HEAD") {
+   937→    const csrf = csrfCheck(req);
+   938→    if (csrf) return { admin: null as null, response: csrf };
+   939→  }
+   940→  const result = await requireAdmin(req);
+   941→  if (result.response) return result;
+   942→  const ok = await isSystemAdmin(result.admin!.id);
+   943→  if (!ok) {
+   944→    return {
+   945→      admin: null as null,
+   946→      response: NextResponse.json(
+   947→        { error: "Forbidden — system admin only", code: "FORBIDDEN" },
+   948→        { status: 403 }
+   949→      ),
+   950→    };
+   951→  }
+   952→  return result;
+   953→}
+   954→
+   955→// Re-export the cache invalidator so callers don't have to import
+   956→// from "@/lib/rbac" separately when they're already importing auth.
+   957→export { invalidatePermissionCache };
+   958→

@@ -1,0 +1,981 @@
+     1→import { NextRequest, NextResponse } from "next/server";
+     2→import { db } from "@/lib/db";
+     3→import { requirePinVerified, requireAdmin } from "@/lib/auth";
+     4→import { methodNotAllowed, badRequest, serverError, logError } from "@/lib/security";
+     5→import { isSystemAdmin } from "@/lib/rbac";
+     6→import { analyzeBackup } from "@/lib/services/data-import-analyzer";
+     7→import {
+     8→  isSensitiveSettingKey,
+     9→  sanitizeImportedUrl,
+    10→} from "@/lib/services/backup-sanitizer";
+    11→import { parseTagNames, syncBlogPostTags } from "@/lib/tag-utils";
+    12→import { invalidateDonationsCache } from "@/lib/donations-cache";
+    13→import { invalidateOfficesCache } from "@/lib/offices-cache";
+    14→
+    15→// ============================================================
+    16→// Data Import API (RESTORE FROM BACKUP)
+    17→// POST — accepts a JSON backup produced by /api/admin/data/export
+    18→// and inserts non-existing items back into the database.
+    19→//
+    20→// PERFORMANCE
+    21→//   Each table is restored with a SINGLE `createMany` call (vs. the
+    22→//   previous N sequential `create` calls per table). For a 100-row
+    23→//   backup this drops ~700 queries down to ~8.
+    24→//
+    25→// SECURITY MODEL
+    26→//   * SUPER_ADMIN only (not regular admins / editors).
+    27→//   * Admins are NEVER restored — they're managed separately via
+    28→//     /admin/admins so a leaked backup file cannot be used to
+    29→//     inject rogue admin accounts.
+    30→//   * Existing rows are NEVER overwritten — only missing rows are
+    31→//     inserted. This prevents a stale backup from clobbering newer
+    32→//     edits made since the backup was taken.
+    33→//   * SQLite doesn't support `skipDuplicates`, so we pre-filter the
+    34→//     incoming batch against existing rows (and de-dupe within the
+    35→//     batch) BEFORE calling createMany. If the call still fails (e.g.
+    36→//     a unique constraint we missed), the whole table is skipped and
+    37→//     a warning is logged — the import continues with the next table.
+    38→//
+    39→// RESPONSE
+    40→//   {
+    41→//     success: true,
+    42→//     restored: { settings, sections, donations, blog, media,
+    43→//                 subscribers, messages, contacts, proofs, offices,
+    44→//                 albums, mediaCategories, programActivityImages, tags },
+    45→//     skipped:  { ...same keys... }
+    46→//   }
+    47→// ============================================================
+    48→
+    49→interface BackupPayload {
+    50→  version?: unknown;
+    51→  exportedAt?: unknown;
+    52→  settings?: Record<string, string>;
+    53→  settingTypes?: Record<string, string>;
+    54→  admins?: unknown[];
+    55→  media?: unknown[];
+    56→  donations?: unknown[];
+    57→  blog?: unknown[];
+    58→  sections?: unknown[];
+    59→  subscribers?: unknown[];
+    60→  messages?: unknown[];
+    61→  contacts?: unknown[];
+    62→  // P0 completeness: the donation ledger + remaining operational
+    63→  // tables ride in every export since the backup-completeness fix.
+    64→  proofs?: unknown[];
+    65→  offices?: unknown[];
+    66→  albums?: unknown[];
+    67→  mediaCategories?: unknown[];
+    68→  programActivityImages?: unknown[];
+    69→  tags?: unknown[];
+    70→}
+    71→
+    72→function isObject(v: unknown): v is Record<string, unknown> {
+    73→  return typeof v === "object" && v !== null && !Array.isArray(v);
+    74→}
+    75→
+    76→function isString(v: unknown): v is string {
+    77→  return typeof v === "string";
+    78→}
+    79→
+    80→function isNumber(v: unknown): v is number {
+    81→  return typeof v === "number" && Number.isFinite(v);
+    82→}
+    83→
+    84→function isBoolean(v: unknown): v is boolean {
+    85→  return typeof v === "boolean";
+    86→}
+    87→
+    88→function asString(v: unknown, fallback = ""): string {
+    89→  return isString(v) ? v : fallback;
+    90→}
+    91→
+    92→function asDate(v: unknown): Date | null {
+    93→  if (!isString(v) && !(v instanceof Date)) return null;
+    94→  const d = v instanceof Date ? v : new Date(v);
+    95→  if (isNaN(d.getTime())) return null;
+    96→  return d;
+    97→}
+    98→
+    99→interface RestoreCounters {
+   100→  settings: number;
+   101→  sections: number;
+   102→  donations: number;
+   103→  blog: number;
+   104→  media: number;
+   105→  subscribers: number;
+   106→  messages: number;
+   107→  contacts: number;
+   108→  proofs: number;
+   109→  offices: number;
+   110→  albums: number;
+   111→  mediaCategories: number;
+   112→  programActivityImages: number;
+   113→  tags: number;
+   114→}
+   115→
+   116→function emptyCounters(): RestoreCounters {
+   117→  return {
+   118→    settings: 0,
+   119→    sections: 0,
+   120→    donations: 0,
+   121→    blog: 0,
+   122→    media: 0,
+   123→    subscribers: 0,
+   124→    messages: 0,
+   125→    contacts: 0,
+   126→    proofs: 0,
+   127→    offices: 0,
+   128→    albums: 0,
+   129→    mediaCategories: 0,
+   130→    programActivityImages: 0,
+   131→    tags: 0,
+   132→  };
+   133→}
+   134→
+   135→/**
+   136→ * Try a `createMany` for a single table. On success, returns the number
+   137→ * of rows actually inserted (Prisma's `createMany` returns `{ count }`).
+   138→ * On any error (typically a unique-constraint violation because SQLite
+   139→ * doesn't support `skipDuplicates`), returns 0 — the caller marks the
+   140→ * whole batch as skipped.
+   141→ *
+   142→ * The caller has already filtered out rows whose unique key exists, so a
+   143→ * failure here indicates either an intra-batch duplicate we missed or a
+   144→ * schema mismatch; either way we skip the table rather than aborting
+   145→ * the entire restore.
+   146→ */
+   147→async function bulkCreate(
+   148→  // `data: never[]` keeps the parameter contravariant-compatible with
+   149→  // every Prisma model delegate (each accepts its own CreateManyInput[],
+   150→  // and `never[]` is assignable to all of them). The real rows are passed
+   151→  // through a cast inside — runtime behavior is unchanged.
+   152→  model: { createMany: (args: { data: never[] }) => Promise<{ count: number }> },
+   153→  data: unknown[],
+   154→  scope: string
+   155→): Promise<number> {
+   156→  if (data.length === 0) return 0;
+   157→  try {
+   158→    const result = await model.createMany({ data: data as never[] });
+   159→    return result.count;
+   160→  } catch (err) {
+   161→    // Log + skip the table. SQLite doesn't support skipDuplicates so
+   162→    // any constraint violation aborts the whole batch — we treat the
+   163→    // entire table as "skipped" and continue with the next one.
+   164→    console.warn(
+   165→      JSON.stringify({
+   166→        level: "warn",
+   167→        scope: "data-import",
+   168→        table: scope,
+   169→        message: err instanceof Error ? err.message : String(err),
+   170→        attempted: data.length,
+   171→      })
+   172→    );
+   173→    return 0;
+   174→  }
+   175→}
+   176→
+   177→export async function POST(req: NextRequest) {
+   178→  try {
+   179→    // ---------- Dry-run mode ----------
+   180→    // ?dryRun=true → validate + analyze the backup WITHOUT writing anything.
+   181→    // The admin can preview what WOULD happen before committing.
+   182→    const { searchParams } = new URL(req.url);
+   183→    const isDryRun = searchParams.get("dryRun") === "true";
+   184→
+   185→    // Destructive operation: PIN confirmation required (closes the
+   186→    // CSRF / stolen-cookie escalation path), AND the caller must be a
+   187→    // system_admin (the most privileged role). Replaces the previous
+   188→    // requireSuperAdmin-only check with requirePinVerified + explicit
+   189→    // isSystemAdmin check so a stolen cookie alone can't wipe the DB.
+   190→    //
+   191→    // For dry-run we only require auth + system_admin (the backup file
+   192→    // contains PII so we still gate on system_admin), but we do NOT
+   193→    // require PIN confirmation since no writes are made.
+   194→    let admin;
+   195→    if (isDryRun) {
+   196→      const { admin: a, response } = await requireAdmin(req);
+   197→      if (response) return response;
+   198→      admin = a;
+   199→    } else {
+   200→      const { admin: a, response } = await requirePinVerified(req);
+   201→      if (response) return response;
+   202→      admin = a;
+   203→    }
+   204→    const isSys = await isSystemAdmin(admin!.id);
+   205→    if (!isSys) {
+   206→      return NextResponse.json(
+   207→        { error: "Forbidden — system admin only", code: "FORBIDDEN" },
+   208→        { status: 403 }
+   209→      );
+   210→    }
+   211→
+   212→    let body: unknown;
+   213→    try {
+   214→      body = await req.json();
+   215→    } catch {
+   216→      return badRequest("Invalid JSON body");
+   217→    }
+   218→
+   219→    if (!isObject(body)) {
+   220→      return badRequest("Invalid backup structure — expected a JSON object");
+   221→    }
+   222→
+   223→    // ---------- DRY RUN: analyze + return preview (NO DB writes) ----------
+   224→    if (isDryRun) {
+   225→      try {
+   226→        const result = await analyzeBackup(body);
+   227→        return NextResponse.json(result, {
+   228→          headers: { "Cache-Control": "no-store" },
+   229→        });
+   230→      } catch (err) {
+   231→        // OPAQUE error (info-leak fix): the analyzer's message used to
+   232→        // be returned verbatim to the client. It is now logged in full
+   233→        // server-side; the client receives a generic validation error.
+   234→        logError("data-import:dry-run", err);
+   235→        return badRequest("Invalid backup file — analysis failed");
+   236→      }
+   237→    }
+   238→
+   239→    const payload = body as BackupPayload;
+   240→
+   241→    // Minimal structural validation — must look like one of our exports.
+   242→    if (!isNumber(payload.version) || !isString(payload.exportedAt)) {
+   243→      return badRequest(
+   244→        "Invalid backup file — missing `version` or `exportedAt` field"
+   245→      );
+   246→    }
+   247→
+   248→    const restored = emptyCounters();
+   249→    const skipped = emptyCounters();
+   250→
+   251→    // ---------- SETTINGS (insert if key missing) ----------
+   252→    // SECURITY (mass-assignment defense): credential-shaped keys
+   253→    // (*token* / *secret* / *_key / *password*…) are REJECTED — a
+   254→    // crafted backup must not be able to inject credentials into
+   255→    // the live settings table.
+   256→    if (isObject(payload.settings)) {
+   257→      const incoming = payload.settings;
+   258→      const existingKeys = new Set(
+   259→        (await db.setting.findMany({ select: { key: true } })).map((s) => s.key)
+   260→      );
+   261→      const rows: { key: string; value: string; type: string }[] = [];
+   262→      const seenKeys = new Set<string>();
+   263→      for (const [key, rawValue] of Object.entries(incoming)) {
+   264→        if (isSensitiveSettingKey(key)) {
+   265→          // Never restored, never counted as valid content.
+   266→          skipped.settings++;
+   267→          continue;
+   268→        }
+   269→        if (!isString(rawValue)) {
+   270→          skipped.settings++;
+   271→          continue;
+   272→        }
+   273→        if (existingKeys.has(key) || seenKeys.has(key)) {
+   274→          skipped.settings++;
+   275→          continue;
+   276→        }
+   277→        seenKeys.add(key);
+   278→        rows.push({
+   279→          key,
+   280→          value: rawValue,
+   281→          type: isObject(payload.settingTypes)
+   282→            ? asString(payload.settingTypes[key], "string")
+   283→            : "string",
+   284→        });
+   285→      }
+   286→      const inserted = await bulkCreate(db.setting, rows, "settings");
+   287→      restored.settings += inserted;
+   288→      // Anything we tried to insert but didn't make it (e.g. constraint
+   289→      // failure) counts as skipped.
+   290→      skipped.settings += rows.length - inserted;
+   291→    }
+   292→
+   293→    // ---------- SECTIONS (insert if slug missing) ----------
+   294→    if (Array.isArray(payload.sections)) {
+   295→      const existingSlugs = new Set(
+   296→        (await db.section.findMany({ select: { slug: true } })).map((s) => s.slug)
+   297→      );
+   298→      const rows: unknown[] = [];
+   299→      const seenSlugs = new Set<string>();
+   300→      for (const raw of payload.sections) {
+   301→        if (!isObject(raw)) {
+   302→          skipped.sections++;
+   303→          continue;
+   304→        }
+   305→        const slug = asString(raw.slug);
+   306→        if (!slug || existingSlugs.has(slug) || seenSlugs.has(slug)) {
+   307→          skipped.sections++;
+   308→          continue;
+   309→        }
+   310→        seenSlugs.add(slug);
+   311→        const createdAt = asDate(raw.createdAt) ?? undefined;
+   312→        const updatedAt = asDate(raw.updatedAt) ?? undefined;
+   313→        rows.push({
+   314→          id: asString(raw.id) || undefined,
+   315→          name: asString(raw.name, slug),
+   316→          slug,
+   317→          titleAr: asString(raw.titleAr, slug),
+   318→          titleEn: asString(raw.titleEn, slug),
+   319→          contentAr: asString(raw.contentAr) || null,
+   320→          contentEn: asString(raw.contentEn) || null,
+   321→          isVisible: isBoolean(raw.isVisible) ? raw.isVisible : true,
+   322→          sortOrder: isNumber(raw.sortOrder) ? raw.sortOrder : 0,
+   323→          isDeleted: false,
+   324→          ...(createdAt ? { createdAt } : {}),
+   325→          ...(updatedAt ? { updatedAt } : {}),
+   326→        });
+   327→      }
+   328→      const inserted = await bulkCreate(db.section, rows, "sections");
+   329→      restored.sections += inserted;
+   330→      skipped.sections += rows.length - inserted;
+   331→    }
+   332→
+   333→    // ---------- DONATION ACCOUNTS (insert if ID missing) ----------
+   334→    if (Array.isArray(payload.donations)) {
+   335→      const existingIds = new Set(
+   336→        (await db.donationAccount.findMany({ select: { id: true } })).map(
+   337→          (d) => d.id
+   338→        )
+   339→      );
+   340→      const rows: unknown[] = [];
+   341→      const seenIds = new Set<string>();
+   342→      for (const raw of payload.donations) {
+   343→        if (!isObject(raw)) {
+   344→          skipped.donations++;
+   345→          continue;
+   346→        }
+   347→        const id = asString(raw.id);
+   348→        if (!id || existingIds.has(id) || seenIds.has(id)) {
+   349→          skipped.donations++;
+   350→          continue;
+   351→        }
+   352→        seenIds.add(id);
+   353→        const createdAt = asDate(raw.createdAt) ?? undefined;
+   354→        const updatedAt = asDate(raw.updatedAt) ?? undefined;
+   355→        rows.push({
+   356→          id,
+   357→          type: (asString(raw.type) as "BANK" | "WALLET" | "ONLINE") || "BANK",
+   358→          bankName: asString(raw.bankName) || null,
+   359→          walletName: asString(raw.walletName) || null,
+   360→          accountName: asString(raw.accountName, "Unknown"),
+   361→          accountNumber: asString(raw.accountNumber) || null,
+   362→          iban: asString(raw.iban) || null,
+   363→          phoneNumber: asString(raw.phoneNumber) || null,
+   364→          onlineProvider: asString(raw.onlineProvider) || null,
+   365→          // URL SANITIZATION (stored-XSS / open-redirect defense): an
+   366→          // offline-edited backup must pass the SAME https-only /
+   367→          // site-relative rules the admin CRUD route enforces —
+   368→          // javascript:/data: payloads are dropped (stored as null).
+   369→          onlineUrl: sanitizeImportedUrl(raw.onlineUrl) || null,
+   370→          iconColor: asString(raw.iconColor) || null,
+   371→          logo: sanitizeImportedUrl(raw.logo) || null,
+   372→          sortOrder: isNumber(raw.sortOrder) ? raw.sortOrder : 0,
+   373→          isActive: isBoolean(raw.isActive) ? raw.isActive : true,
+   374→          isDeleted: false,
+   375→          ...(createdAt ? { createdAt } : {}),
+   376→          ...(updatedAt ? { updatedAt } : {}),
+   377→        });
+   378→      }
+   379→      const inserted = await bulkCreate(db.donationAccount, rows, "donations");
+   380→      restored.donations += inserted;
+   381→      skipped.donations += rows.length - inserted;
+   382→      if (inserted > 0) invalidateDonationsCache();
+   383→    }
+   384→
+   385→    // ---------- BLOG POSTS (insert if slug missing) ----------
+   386→    if (Array.isArray(payload.blog)) {
+   387→      const existingSlugs = new Set(
+   388→        (await db.blogPost.findMany({ select: { slug: true } })).map((b) => b.slug)
+   389→      );
+   390→      const rows: unknown[] = [];
+   391→      const seenSlugs = new Set<string>();
+   392→      for (const raw of payload.blog) {
+   393→        if (!isObject(raw)) {
+   394→          skipped.blog++;
+   395→          continue;
+   396→        }
+   397→        const slug = asString(raw.slug);
+   398→        if (!slug || existingSlugs.has(slug) || seenSlugs.has(slug)) {
+   399→          skipped.blog++;
+   400→          continue;
+   401→        }
+   402→        seenSlugs.add(slug);
+   403→        const createdAt = asDate(raw.createdAt) ?? undefined;
+   404→        const updatedAt = asDate(raw.updatedAt) ?? undefined;
+   405→        const publishedAt = asDate(raw.publishedAt);
+   406→        rows.push({
+   407→          id: asString(raw.id) || undefined,
+   408→          titleAr: asString(raw.titleAr, slug),
+   409→          titleEn: asString(raw.titleEn, slug),
+   410→          excerptAr: asString(raw.excerptAr) || null,
+   411→          excerptEn: asString(raw.excerptEn) || null,
+   412→          contentAr: asString(raw.contentAr, ""),
+   413→          contentEn: asString(raw.contentEn, ""),
+   414→          // URL SANITIZATION — same https/relative rules as live CRUD.
+   415→          coverImage: sanitizeImportedUrl(raw.coverImage) || null,
+   416→          tags: asString(raw.tags) || null,
+   417→          slug,
+   418→          isPublished: isBoolean(raw.isPublished) ? raw.isPublished : false,
+   419→          isDeleted: false,
+   420→          views: isNumber(raw.views) ? raw.views : 0,
+   421→          ...(publishedAt ? { publishedAt } : {}),
+   422→          ...(createdAt ? { createdAt } : {}),
+   423→          ...(updatedAt ? { updatedAt } : {}),
+   424→        });
+   425→      }
+   426→      // ---------- BLOG: wrap bulkCreate + tag sync in a transaction ----------
+   427→      // The blogPost bulkCreate + the M2M tag sync must be atomic: if the
+   428→      // tag sync fails mid-way, we don't want half the posts to have tags
+   429→      // and the other half to not. The transaction rolls back on failure.
+   430→      // Other tables use createMany which is already atomic, so they don't
+   431→      // need an explicit transaction wrapper.
+   432→      let blogInserted = 0;
+   433→      try {
+   434→        blogInserted = await db.$transaction(async (tx) => {
+   435→          const result = await tx.blogPost.createMany({ data: rows as never[] });
+   436→          return result.count;
+   437→        });
+   438→      } catch (err) {
+   439→        console.warn(
+   440→          JSON.stringify({
+   441→            level: "warn",
+   442→            scope: "data-import",
+   443→            table: "blog",
+   444→            message: err instanceof Error ? err.message : String(err),
+   445→            attempted: rows.length,
+   446→          })
+   447→        );
+   448→        blogInserted = 0;
+   449→      }
+   450→      restored.blog += blogInserted;
+   451→      skipped.blog += rows.length - blogInserted;
+   452→
+   453→      // After bulk-creating blog posts, sync M2M tags for each created post.
+   454→      // This is done OUTSIDE the transaction because the tag sync uses
+   455→      // syncBlogPostTags which does its own upserts (not createMany) and
+   456→      // we want partial tag syncs to succeed even if some posts' tags
+   457→      // fail. Each post's tag sync is independent and wrapped in .catch().
+   458→      if (Array.isArray(payload.blog) && restored.blog > 0) {
+   459→        const createdSlugs = rows
+   460→          .map((r) => (isObject(r) ? asString(r.slug) : ""))
+   461→          .filter(Boolean);
+   462→        if (createdSlugs.length > 0) {
+   463→          const createdPosts = await db.blogPost.findMany({
+   464→            where: { slug: { in: createdSlugs } },
+   465→            select: { id: true, slug: true },
+   466→          });
+   467→          // Map slug → tags string from the payload
+   468→          const slugToTags = new Map<string, string>();
+   469→          for (const raw of payload.blog) {
+   470→            if (isObject(raw)) {
+   471→              const slug = asString(raw.slug);
+   472→              const tags = asString(raw.tags);
+   473→              if (slug && tags) slugToTags.set(slug, tags);
+   474→            }
+   475→          }
+   476→          for (const post of createdPosts) {
+   477→            const tagsStr = slugToTags.get(post.slug);
+   478→            if (tagsStr) {
+   479→              const tagNames = parseTagNames(tagsStr);
+   480→              if (tagNames.length > 0) {
+   481→                await syncBlogPostTags(post.id, tagNames).catch(() => {});
+   482→              }
+   483→            }
+   484→          }
+   485→        }
+   486→      }
+   487→    }
+   488→
+   489→    // ---------- MEDIA ITEMS (insert if ID missing) ----------
+   490→    if (Array.isArray(payload.media)) {
+   491→      const existingIds = new Set(
+   492→        (await db.mediaItem.findMany({ select: { id: true } })).map((m) => m.id)
+   493→      );
+   494→      const rows: unknown[] = [];
+   495→      const seenIds = new Set<string>();
+   496→      for (const raw of payload.media) {
+   497→        if (!isObject(raw)) {
+   498→          skipped.media++;
+   499→          continue;
+   500→        }
+   501→        const id = asString(raw.id);
+   502→        if (!id || existingIds.has(id) || seenIds.has(id)) {
+   503→          skipped.media++;
+   504→          continue;
+   505→        }
+   506→        seenIds.add(id);
+   507→        const createdAt = asDate(raw.createdAt) ?? undefined;
+   508→        const updatedAt = asDate(raw.updatedAt) ?? undefined;
+   509→        const date = asDate(raw.date) ?? undefined;
+   510→        rows.push({
+   511→          id,
+   512→          title: asString(raw.title, "Untitled"),
+   513→          titleEn: asString(raw.titleEn) || null,
+   514→          description: asString(raw.description) || null,
+   515→          descriptionEn: asString(raw.descriptionEn) || null,
+   516→          type: (asString(raw.type) as "PHOTO" | "VIDEO") || "PHOTO",
+   517→          category:
+   518→            (asString(raw.category) as "RELIEF" | "EMPOWER" | "TRAINING" | "PEACE") ||
+   519→            "RELIEF",
+   520→          // URL SANITIZATION — media src/thumbnail go through the same
+   521→          // https/relative-only filter the admin media editor enforces.
+   522→          src: sanitizeImportedUrl(raw.src) || "",
+   523→          thumbnail: sanitizeImportedUrl(raw.thumbnail) || null,
+   524→          location: asString(raw.location) || null,
+   525→          locationEn: asString(raw.locationEn) || null,
+   526→          isPublished: isBoolean(raw.isPublished) ? raw.isPublished : true,
+   527→          isDeleted: false,
+   528→          views: isNumber(raw.views) ? raw.views : 0,
+   529→          ...(date ? { date } : {}),
+   530→          ...(createdAt ? { createdAt } : {}),
+   531→          ...(updatedAt ? { updatedAt } : {}),
+   532→        });
+   533→      }
+   534→      const inserted = await bulkCreate(db.mediaItem, rows, "media");
+   535→      restored.media += inserted;
+   536→      skipped.media += rows.length - inserted;
+   537→    }
+   538→
+   539→    // ---------- SUBSCRIBERS (insert if email missing) ----------
+   540→    if (Array.isArray(payload.subscribers)) {
+   541→      const existingEmails = new Set(
+   542→        (await db.newsletterSubscriber.findMany({ select: { email: true } })).map(
+   543→          (s) => s.email
+   544→        )
+   545→      );
+   546→      const rows: unknown[] = [];
+   547→      const seenEmails = new Set<string>();
+   548→      for (const raw of payload.subscribers) {
+   549→        if (!isObject(raw)) {
+   550→          skipped.subscribers++;
+   551→          continue;
+   552→        }
+   553→        const email = asString(raw.email).toLowerCase().trim();
+   554→        if (!email || existingEmails.has(email) || seenEmails.has(email)) {
+   555→          skipped.subscribers++;
+   556→          continue;
+   557→        }
+   558→        seenEmails.add(email);
+   559→        const createdAt = asDate(raw.createdAt) ?? undefined;
+   560→        rows.push({
+   561→          id: asString(raw.id) || undefined,
+   562→          email,
+   563→          isActive: isBoolean(raw.isActive) ? raw.isActive : true,
+   564→          source: asString(raw.source) || "import",
+   565→          ...(createdAt ? { createdAt } : {}),
+   566→        });
+   567→      }
+   568→      const inserted = await bulkCreate(
+   569→        db.newsletterSubscriber,
+   570→        rows,
+   571→        "subscribers"
+   572→      );
+   573→      restored.subscribers += inserted;
+   574→      skipped.subscribers += rows.length - inserted;
+   575→    }
+   576→
+   577→    // ---------- MESSAGES (insert if ID missing) ----------
+   578→    if (Array.isArray(payload.messages)) {
+   579→      const existingIds = new Set(
+   580→        (await db.newsletterMessage.findMany({ select: { id: true } })).map(
+   581→          (m) => m.id
+   582→        )
+   583→      );
+   584→      const rows: unknown[] = [];
+   585→      const seenIds = new Set<string>();
+   586→      for (const raw of payload.messages) {
+   587→        if (!isObject(raw)) {
+   588→          skipped.messages++;
+   589→          continue;
+   590→        }
+   591→        const id = asString(raw.id);
+   592→        if (!id || existingIds.has(id) || seenIds.has(id)) {
+   593→          skipped.messages++;
+   594→          continue;
+   595→        }
+   596→        seenIds.add(id);
+   597→        const createdAt = asDate(raw.createdAt) ?? undefined;
+   598→        rows.push({
+   599→          id,
+   600→          subject: asString(raw.subject, "(no subject)"),
+   601→          body: asString(raw.body, ""),
+   602→          // URL SANITIZATION — attachment links must be https/relative.
+   603→          attachmentUrl: sanitizeImportedUrl(raw.attachmentUrl) || null,
+   604→          attachmentName: asString(raw.attachmentName) || null,
+   605→          attachmentFile: asString(raw.attachmentFile) || null,
+   606→          target: asString(raw.target) || "all",
+   607→          recipientCount: isNumber(raw.recipientCount)
+   608→            ? raw.recipientCount
+   609→            : 0,
+   610→          sentById: asString(raw.sentById) || null,
+   611→          status: asString(raw.status) || "sent",
+   612→          ...(createdAt ? { createdAt } : {}),
+   613→        });
+   614→      }
+   615→      const inserted = await bulkCreate(db.newsletterMessage, rows, "messages");
+   616→      restored.messages += inserted;
+   617→      skipped.messages += rows.length - inserted;
+   618→    }
+   619→
+   620→    // ---------- CONTACT MESSAGES (insert if ID missing) ----------
+   621→    if (Array.isArray(payload.contacts)) {
+   622→      const existingIds = new Set(
+   623→        (await db.contactMessage.findMany({ select: { id: true } })).map(
+   624→          (c) => c.id
+   625→        )
+   626→      );
+   627→      const rows: unknown[] = [];
+   628→      const seenIds = new Set<string>();
+   629→      for (const raw of payload.contacts) {
+   630→        if (!isObject(raw)) {
+   631→          skipped.contacts++;
+   632→          continue;
+   633→        }
+   634→        const id = asString(raw.id);
+   635→        if (!id || existingIds.has(id) || seenIds.has(id)) {
+   636→          skipped.contacts++;
+   637→          continue;
+   638→        }
+   639→        seenIds.add(id);
+   640→        const createdAt = asDate(raw.createdAt) ?? undefined;
+   641→        rows.push({
+   642→          id,
+   643→          name: asString(raw.name, "Unknown"),
+   644→          phone: asString(raw.phone, ""),
+   645→          email: asString(raw.email) || null,
+   646→          social: asString(raw.social) || null,
+   647→          subject: asString(raw.subject) || null,
+   648→          message: asString(raw.message, ""),
+   649→          isRead: isBoolean(raw.isRead) ? raw.isRead : false,
+   650→          isReplied: isBoolean(raw.isReplied) ? raw.isReplied : false,
+   651→          ...(createdAt ? { createdAt } : {}),
+   652→        });
+   653→      }
+   654→      const inserted = await bulkCreate(db.contactMessage, rows, "contacts");
+   655→      restored.contacts += inserted;
+   656→      skipped.contacts += rows.length - inserted;
+   657→    }
+   658→
+   659→    // ---------- DONATION PROOFS (insert if trackingCode missing) ----------
+   660→    // P0 FIX: the donation ledger — the charity's financial
+   661→    // accountability record (donor, amount, receipt, review state) —
+   662→    // is now restored with everything else. Dedupe by trackingCode
+   663→    // (the donor-facing unique key); receipt image paths go through
+   664→    // the same URL sanitizer as every other imported media field.
+   665→    if (Array.isArray(payload.proofs)) {
+   666→      const existingCodes = new Set(
+   667→        (await db.donationProof.findMany({ select: { trackingCode: true } })).map(
+   668→          (pr) => pr.trackingCode
+   669→        )
+   670→      );
+   671→      const rows: unknown[] = [];
+   672→      const seenCodes = new Set<string>();
+   673→      const VALID_STATUSES = new Set([
+   674→        "PENDING",
+   675→        "REVIEWED",
+   676→        "CONFIRMED",
+   677→        "REJECTED",
+   678→        "CANCELLED",
+   679→      ]);
+   680→      for (const raw of payload.proofs) {
+   681→        if (!isObject(raw)) {
+   682→          skipped.proofs++;
+   683→          continue;
+   684→        }
+   685→        const trackingCode = asString(raw.trackingCode);
+   686→        if (
+   687→          !trackingCode ||
+   688→          existingCodes.has(trackingCode) ||
+   689→          seenCodes.has(trackingCode)
+   690→        ) {
+   691→          skipped.proofs++;
+   692→          continue;
+   693→        }
+   694→        seenCodes.add(trackingCode);
+   695→        const rawStatus = asString(raw.status);
+   696→        const status = VALID_STATUSES.has(rawStatus) ? rawStatus : "PENDING";
+   697→        const createdAt = asDate(raw.createdAt) ?? undefined;
+   698→        const updatedAt = asDate(raw.updatedAt) ?? undefined;
+   699→        const reviewedAt = asDate(raw.reviewedAt);
+   700→        rows.push({
+   701→          id: asString(raw.id) || undefined,
+   702→          trackingCode,
+   703→          donorName: asString(raw.donorName, "Unknown"),
+   704→          phone: asString(raw.phone, ""),
+   705→          method: asString(raw.method, "bank"),
+   706→          amount: asString(raw.amount) || null,
+   707→          currency: asString(raw.currency) || null,
+   708→          reference: asString(raw.reference) || null,
+   709→          note: asString(raw.note) || null,
+   710→          // URL SANITIZATION — receipt images follow the same
+   711→          // https/relative-only rules as live submissions.
+   712→          imageUrl: sanitizeImportedUrl(raw.imageUrl) || null,
+   713→          status,
+   714→          adminNote: asString(raw.adminNote) || null,
+   715→          reviewedBy: asString(raw.reviewedBy) || null,
+   716→          ...(reviewedAt ? { reviewedAt } : {}),
+   717→          isDeleted: false,
+   718→          ...(createdAt ? { createdAt } : {}),
+   719→          ...(updatedAt ? { updatedAt } : {}),
+   720→        });
+   721→      }
+   722→      const inserted = await bulkCreate(db.donationProof, rows, "proofs");
+   723→      restored.proofs += inserted;
+   724→      skipped.proofs += rows.length - inserted;
+   725→    }
+   726→
+   727→    // ---------- OFFICES (insert if ID missing) ----------
+   728→    if (Array.isArray(payload.offices)) {
+   729→      const existingIds = new Set(
+   730→        (await db.office.findMany({ select: { id: true } })).map((o) => o.id)
+   731→      );
+   732→      const rows: unknown[] = [];
+   733→      const seenIds = new Set<string>();
+   734→      for (const raw of payload.offices) {
+   735→        if (!isObject(raw)) {
+   736→          skipped.offices++;
+   737→          continue;
+   738→        }
+   739→        const id = asString(raw.id);
+   740→        if (!id || existingIds.has(id) || seenIds.has(id)) {
+   741→          skipped.offices++;
+   742→          continue;
+   743→        }
+   744→        seenIds.add(id);
+   745→        const createdAt = asDate(raw.createdAt) ?? undefined;
+   746→        const updatedAt = asDate(raw.updatedAt) ?? undefined;
+   747→        rows.push({
+   748→          id,
+   749→          label: asString(raw.label) || null,
+   750→          labelEn: asString(raw.labelEn) || null,
+   751→          state: asString(raw.state, "غير محدد"),
+   752→          stateEn: asString(raw.stateEn) || null,
+   753→          locality: asString(raw.locality) || null,
+   754→          localityEn: asString(raw.localityEn) || null,
+   755→          isHeadquarters: isBoolean(raw.isHeadquarters) ? raw.isHeadquarters : false,
+   756→          sortOrder: isNumber(raw.sortOrder) ? raw.sortOrder : 0,
+   757→          isActive: isBoolean(raw.isActive) ? raw.isActive : true,
+   758→          isDeleted: false,
+   759→          ...(createdAt ? { createdAt } : {}),
+   760→          ...(updatedAt ? { updatedAt } : {}),
+   761→        });
+   762→      }
+   763→      const inserted = await bulkCreate(db.office, rows, "offices");
+   764→      restored.offices += inserted;
+   765→      skipped.offices += rows.length - inserted;
+   766→      if (inserted > 0) invalidateOfficesCache();
+   767→    }
+   768→
+   769→    // ---------- MEDIA ALBUMS (insert if name missing) ----------
+   770→    if (Array.isArray(payload.albums)) {
+   771→      const existingNames = new Set(
+   772→        (await db.mediaAlbum.findMany({ select: { name: true } })).map(
+   773→          (a) => a.name
+   774→        )
+   775→      );
+   776→      const rows: unknown[] = [];
+   777→      const seenNames = new Set<string>();
+   778→      for (const raw of payload.albums) {
+   779→        if (!isObject(raw)) {
+   780→          skipped.albums++;
+   781→          continue;
+   782→        }
+   783→        const name = asString(raw.name);
+   784→        if (!name || existingNames.has(name) || seenNames.has(name)) {
+   785→          skipped.albums++;
+   786→          continue;
+   787→        }
+   788→        seenNames.add(name);
+   789→        const createdAt = asDate(raw.createdAt) ?? undefined;
+   790→        const updatedAt = asDate(raw.updatedAt) ?? undefined;
+   791→        rows.push({
+   792→          id: asString(raw.id) || undefined,
+   793→          name,
+   794→          nameAr: asString(raw.nameAr, name),
+   795→          nameEn: asString(raw.nameEn, name),
+   796→          description: asString(raw.description) || null,
+   797→          coverImage: sanitizeImportedUrl(raw.coverImage) || null,
+   798→          sortOrder: isNumber(raw.sortOrder) ? raw.sortOrder : 0,
+   799→          isActive: isBoolean(raw.isActive) ? raw.isActive : true,
+   800→          isDeleted: false,
+   801→          ...(createdAt ? { createdAt } : {}),
+   802→          ...(updatedAt ? { updatedAt } : {}),
+   803→        });
+   804→      }
+   805→      const inserted = await bulkCreate(db.mediaAlbum, rows, "albums");
+   806→      restored.albums += inserted;
+   807→      skipped.albums += rows.length - inserted;
+   808→    }
+   809→
+   810→    // ---------- MEDIA CATEGORIES (insert if name missing) ----------
+   811→    if (Array.isArray(payload.mediaCategories)) {
+   812→      const existingNames = new Set(
+   813→        (await db.mediaCategoryModel.findMany({ select: { name: true } })).map(
+   814→          (c) => c.name
+   815→        )
+   816→      );
+   817→      const rows: unknown[] = [];
+   818→      const seenNames = new Set<string>();
+   819→      for (const raw of payload.mediaCategories) {
+   820→        if (!isObject(raw)) {
+   821→          skipped.mediaCategories++;
+   822→          continue;
+   823→        }
+   824→        const name = asString(raw.name);
+   825→        if (!name || existingNames.has(name) || seenNames.has(name)) {
+   826→          skipped.mediaCategories++;
+   827→          continue;
+   828→        }
+   829→        seenNames.add(name);
+   830→        const createdAt = asDate(raw.createdAt) ?? undefined;
+   831→        const updatedAt = asDate(raw.updatedAt) ?? undefined;
+   832→        rows.push({
+   833→          id: asString(raw.id) || undefined,
+   834→          name,
+   835→          nameAr: asString(raw.nameAr, name),
+   836→          nameEn: asString(raw.nameEn, name),
+   837→          color: asString(raw.color) || "#1E6B5C",
+   838→          icon: asString(raw.icon) || "Tag",
+   839→          sortOrder: isNumber(raw.sortOrder) ? raw.sortOrder : 0,
+   840→          isActive: isBoolean(raw.isActive) ? raw.isActive : true,
+   841→          isDefault: false,
+   842→          ...(createdAt ? { createdAt } : {}),
+   843→          ...(updatedAt ? { updatedAt } : {}),
+   844→        });
+   845→      }
+   846→      const inserted = await bulkCreate(
+   847→        db.mediaCategoryModel,
+   848→        rows,
+   849→        "mediaCategories"
+   850→      );
+   851→      restored.mediaCategories += inserted;
+   852→      skipped.mediaCategories += rows.length - inserted;
+   853→    }
+   854→
+   855→    // ---------- PROGRAM ACTIVITY IMAGES (insert if slug+idx missing) ----------
+   856→    if (Array.isArray(payload.programActivityImages)) {
+   857→      const existingKeys = new Set(
+   858→        (
+   859→          await db.programActivityImage.findMany({
+   860→            select: { programSlug: true, activityIdx: true },
+   861→          })
+   862→        ).map((pi) => `${pi.programSlug}#${pi.activityIdx}`)
+   863→      );
+   864→      const rows: unknown[] = [];
+   865→      const seenKeys = new Set<string>();
+   866→      for (const raw of payload.programActivityImages) {
+   867→        if (!isObject(raw)) {
+   868→          skipped.programActivityImages++;
+   869→          continue;
+   870→        }
+   871→        const programSlug = asString(raw.programSlug);
+   872→        const activityIdx = isNumber(raw.activityIdx) ? raw.activityIdx : null;
+   873→        const key = `${programSlug}#${activityIdx}`;
+   874→        if (
+   875→          !programSlug ||
+   876→          activityIdx === null ||
+   877→          activityIdx < 0 ||
+   878→          existingKeys.has(key) ||
+   879→          seenKeys.has(key)
+   880→        ) {
+   881→          skipped.programActivityImages++;
+   882→          continue;
+   883→        }
+   884→        seenKeys.add(key);
+   885→        const createdAt = asDate(raw.createdAt) ?? undefined;
+   886→        const updatedAt = asDate(raw.updatedAt) ?? undefined;
+   887→        rows.push({
+   888→          id: asString(raw.id) || undefined,
+   889→          programSlug,
+   890→          activityIdx,
+   891→          imageUrl: sanitizeImportedUrl(raw.imageUrl) || "",
+   892→          ...(createdAt ? { createdAt } : {}),
+   893→          ...(updatedAt ? { updatedAt } : {}),
+   894→        });
+   895→      }
+   896→      const inserted = await bulkCreate(
+   897→        db.programActivityImage,
+   898→        rows,
+   899→        "programActivityImages"
+   900→      );
+   901→      restored.programActivityImages += inserted;
+   902→      skipped.programActivityImages += rows.length - inserted;
+   903→    }
+   904→
+   905→    // ---------- TAGS (insert if name AND slug missing) ----------
+   906→    if (Array.isArray(payload.tags)) {
+   907→      const existingNames = new Set(
+   908→        (await db.tag.findMany({ select: { name: true, slug: true } })).flatMap(
+   909→          (t) => [t.name, t.slug]
+   910→        )
+   911→      );
+   912→      const rows: unknown[] = [];
+   913→      const seenKeys = new Set<string>();
+   914→      for (const raw of payload.tags) {
+   915→        if (!isObject(raw)) {
+   916→          skipped.tags++;
+   917→          continue;
+   918→        }
+   919→        const name = asString(raw.name);
+   920→        const slug = asString(raw.slug);
+   921→        if (
+   922→          !name ||
+   923→          !slug ||
+   924→          existingNames.has(name) ||
+   925→          existingNames.has(slug) ||
+   926→          seenKeys.has(name) ||
+   927→          seenKeys.has(slug)
+   928→        ) {
+   929→          skipped.tags++;
+   930→          continue;
+   931→        }
+   932→        seenKeys.add(name);
+   933→        seenKeys.add(slug);
+   934→        const createdAt = asDate(raw.createdAt) ?? undefined;
+   935→        const updatedAt = asDate(raw.updatedAt) ?? undefined;
+   936→        rows.push({
+   937→          id: asString(raw.id) || undefined,
+   938→          name,
+   939→          slug,
+   940→          ...(createdAt ? { createdAt } : {}),
+   941→          ...(updatedAt ? { updatedAt } : {}),
+   942→        });
+   943→      }
+   944→      const inserted = await bulkCreate(db.tag, rows, "tags");
+   945→      restored.tags += inserted;
+   946→      skipped.tags += rows.length - inserted;
+   947→    }
+   948→
+   949→    // Audit-log the restore attempt.
+   950→    await db.activityLog.create({
+   951→      data: {
+   952→        action: "CREATE",
+   953→        entity: "Backup",
+   954→        entityId: admin!.id,
+   955→        entityName: "Data restore",
+   956→        summary: `استيراد نسخة احتياطية: ${restored.settings} إعداد، ${restored.sections} قسم، ${restored.donations} حساب تبرع، ${restored.blog} تدوينة، ${restored.media} وسيلة، ${restored.subscribers} مشترك، ${restored.messages} رسالة، ${restored.contacts} رسالة تواصل، ${restored.proofs} إثبات تبرع، ${restored.offices} مكتب، ${restored.albums} ألبوم، ${restored.mediaCategories} تصنيف، ${restored.programActivityImages} صورة نشاط، ${restored.tags} وسم`,
+   957→        adminId: admin!.id,
+   958→        metadata: JSON.stringify({ type: "data_import", restored, skipped }),
+   959→      },
+   960→    });
+   961→
+   962→    return NextResponse.json({ success: true, restored, skipped });
+   963→  } catch (err) {
+   964→    // Opaque 500 — details only in the structured server log.
+   965→    logError("data-import", err, { method: req.method });
+   966→    return serverError();
+   967→  }
+   968→}
+   969→
+   970→export async function GET() {
+   971→  return methodNotAllowed("POST");
+   972→}
+   973→
+   974→export async function PUT() {
+   975→  return methodNotAllowed("POST");
+   976→}
+   977→
+   978→export async function DELETE() {
+   979→  return methodNotAllowed("POST");
+   980→}
+   981→

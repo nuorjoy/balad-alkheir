@@ -1,0 +1,697 @@
+     1→"use client";
+     2→
+     3→import { useEffect, useState } from "react";
+     4→import Image from "next/image";
+     5→import {
+     6→  Activity,
+     7→  ArrowRight,
+     8→  Check,
+     9→  Clock,
+    10→  Eye,
+    11→  EyeOff,
+    12→  Fingerprint,
+    13→  Languages,
+    14→  Loader2,
+    15→  Lock,
+    16→  Quote,
+    17→  ShieldCheck,
+    18→  User,
+    19→} from "lucide-react";
+    20→import { useAdminLanguage } from "@/lib/admin/admin-language-provider";
+    21→import { TwoFactorInput } from "@/components/admin/two-factor-input";
+    22→import {
+    23→  adminPath,
+    24→  adminApiUrl,
+    25→  deriveAdminBaseFromLoginUrl,
+    26→} from "@/lib/admin/admin-path";
+    27→import { cn } from "@/lib/utils";
+    28→
+    29→// localStorage keys for the premium "remember me" experience:
+    30→// - ba_remember_login: the saved username/email (only when opted in)
+    31→const REMEMBER_LOGIN_KEY = "ba_remember_login";
+    32→
+    33→type LoginPhase = "credentials" | "two-factor";
+    34→
+    35→interface TwoFactorState {
+    36→  tempToken: string;
+    37→  email: string;
+    38→}
+    39→
+    40→// ------------------------------------------------------------------
+    41→// Decorative side-panel copy (lg+ storytelling panel).
+    42→// Scoped locally to this page — both locales side by side, mirroring
+    43→// the file's existing inline bilingual pattern (the shared admin
+    44→// dictionary in src/lib/admin/i18n.ts is intentionally untouched).
+    45→//
+    46→// COPY (reviewed): short, benefit-led sentences that any user — admin
+    47→// or visitor — understands at first glance. No jargon, no dual-meaning.
+    48→// ------------------------------------------------------------------
+    49→const SIDE_COPY = {
+    50→  ar: {
+    51→    orgName: "بلد الخير",
+    52→    kicker: "بوابة الإدارة",
+    53→    headlineA: "كل ما تحتاجه",
+    54→    headlineB: "لإدارة الموقع",
+    55→    subline:
+    56→      "حدّث المحتوى، وانشر الأخبار، وتابع فريقك وتقاريرك — من مكان واحد آمن مصمَّم خصيصاً لك.",
+    57→    features: [
+    58→      { title: "حماية بمصادقة ثنائية", desc: "طبقة أمان إضافية لحسابك" },
+    59→      { title: "مراقبة على مدار الساعة", desc: "سجل كامل لكل عملية" },
+    60→      { title: "جلسات مشفّرة وموقّعة", desc: "حماية متقدمة لبياناتك" },
+    61→    ],
+    62→    quote: "خطوة واحدة من هنا… تصل إلى كل زوّار الموقع",
+    63→    quoteBy: "فريق بلد الخير",
+    64→  },
+    65→  en: {
+    66→    orgName: "Balad Alkheir",
+    67→    kicker: "Admin Portal",
+    68→    headlineA: "Everything you need",
+    69→    headlineB: "to run the site",
+    70→    subline:
+    71→      "Update content, publish news, and follow your team and reports — from one secure place built just for you.",
+    72→    features: [
+    73→      {
+    74→        title: "Two-factor protected",
+    75→        desc: "An extra security layer for your account",
+    76→      },
+    77→      {
+    78→        title: "24/7 activity monitoring",
+    79→        desc: "A complete log of every operation",
+    80→      },
+    81→      {
+    82→        title: "Encrypted & signed sessions",
+    83→        desc: "Advanced protection for your data",
+    84→      },
+    85→    ],
+    86→    quote: "One step taken here reaches every visitor out there",
+    87→    quoteBy: "Balad Alkheir Team",
+    88→  },
+    89→} as const;
+    90→
+    91→// Feature rows of the side panel (order matches SIDE_COPY.features)
+    92→const SIDE_FEATURE_ICONS = [Fingerprint, Activity, Lock] as const;
+    93→
+    94→export default function AdminLoginPage() {
+    95→  const { t, dir, locale, toggleLocale } = useAdminLanguage();
+    96→  const isRtl = dir === "rtl";
+    97→  const side = isRtl ? SIDE_COPY.ar : SIDE_COPY.en;
+    98→
+    99→  const [login, setLogin] = useState("");
+   100→  const [password, setPassword] = useState("");
+   101→  const [showPassword, setShowPassword] = useState(false);
+   102→  const [rememberMe, setRememberMe] = useState(false);
+   103→  const [loading, setLoading] = useState(false);
+   104→  const [verifying, setVerifying] = useState(false);
+   105→  const [error, setError] = useState("");
+   106→  const [twoFactorError, setTwoFactorError] = useState<string | null>(null);
+   107→
+   108→  const [phase, setPhase] = useState<LoginPhase>("credentials");
+   109→
+   110→  // STEALTH: publish the secret base (derivable from this page's own
+   111→  // URL) to adminPath()/adminApiUrl() before any fetch or redirect —
+   112→  // the pre-session login page has no injected global yet. Reveals
+   113→  // nothing (the visitor is already AT this URL) and keeps the login
+   114→  // fetches inside the secret space while the guessable
+   115→  // /api/admin/auth/* URLs stay dark (masked 404 for cookie-less
+   116→  // direct requests). Idempotent under Strict-Mode double effects.
+   117→  useEffect(() => {
+   118→    deriveAdminBaseFromLoginUrl();
+   119→  }, []);
+   120→  const [twoFactor, setTwoFactor] = useState<TwoFactorState | null>(null);
+   121→
+   122→  // "Remember me" — restore the saved login identifier AFTER mount (never
+   123→  // during render, which would break SSR hydration). The choice is only
+   124→  // persisted again on a successful login, so an unchecked box never lingers.
+   125→  useEffect(() => {
+   126→    try {
+   127→      const saved = localStorage.getItem(REMEMBER_LOGIN_KEY);
+   128→      if (saved) {
+   129→        setLogin(saved);
+   130→        setRememberMe(true);
+   131→      }
+   132→    } catch {
+   133→      /* private-mode browsers — ignore */
+   134→    }
+   135→  }, []);
+   136→
+   137→  // ---------- Step 1: submit login (username or email) + password ----------
+   138→  const handleSubmit = async (e: React.FormEvent) => {
+   139→    e.preventDefault();
+   140→    setError("");
+   141→    setLoading(true);
+   142→
+   143→    try {
+   144→      const res = await fetch(adminApiUrl("/auth/login"), {
+   145→        method: "POST",
+   146→        headers: { "Content-Type": "application/json" },
+   147→        body: JSON.stringify({ login, password, rememberMe }),
+   148→      });
+   149→      const data = await res.json();
+   150→
+   151→      if (!res.ok) {
+   152→        setError(data.error || t.auth.invalidCredentials);
+   153→        return;
+   154→      }
+   155→
+   156→      // If 2FA required, switch to the second screen. The remember-me
+   157→      // choice is preserved and replayed with the 2FA verification so
+   158→      // the 30-day session applies to the completed login, not just the
+   159→      // password step.
+   160→      if (data.requiresTwoFactor && data.tempToken) {
+   161→        setTwoFactor({ tempToken: data.tempToken, email: data.email });
+   162→        setTwoFactorError(null);
+   163→        setPhase("two-factor");
+   164→        return;
+   165→      }
+   166→
+   167→      // Persist the remember-me choice now that login succeeded.
+   168→      if (rememberMe) {
+   169→        localStorage.setItem(REMEMBER_LOGIN_KEY, login.trim());
+   170→      } else {
+   171→        localStorage.removeItem(REMEMBER_LOGIN_KEY);
+   172→      }
+   173→
+   174→      // No 2FA — session cookie is set, redirect to the dashboard
+   175→      // (adminPath keeps the URL inside the stealth base when
+   176→      // ADMIN_SECRET_PATH is configured).
+   177→      // Remember whether the default password is still in use so the
+   178→      // admin topbar can show a security warning banner.
+   179→      // SECURITY: while the default password is in effect the server
+   180→      // blocks every admin API call (PASSWORD_MUST_CHANGE) — land the
+   181→      // admin directly on the settings page where the rotation form
+   182→      // lives instead of a dashboard that cannot load its data.
+   183→      if (data.usingDefaultPassword) {
+   184→        sessionStorage.setItem("ba_default_pw", "1");
+   185→        window.location.href = adminPath("/security");
+   186→      } else {
+   187→        sessionStorage.removeItem("ba_default_pw");
+   188→        window.location.href = adminPath("/");
+   189→      }
+   190→    } catch {
+   191→      setError(t.auth.invalidCredentials);
+   192→    } finally {
+   193→      setLoading(false);
+   194→    }
+   195→  };
+   196→
+   197→  // ---------- Step 2: submit 2FA code ----------
+   198→  const handleTwoFactorSubmit = async (code: string) => {
+   199→    if (!twoFactor) return;
+   200→    setVerifying(true);
+   201→    setTwoFactorError(null);
+   202→    try {
+   203→      const res = await fetch(adminApiUrl("/2fa/verify-login"), {
+   204→        method: "POST",
+   205→        headers: { "Content-Type": "application/json" },
+   206→        body: JSON.stringify({
+   207→          email: twoFactor.email,
+   208→          tempToken: twoFactor.tempToken,
+   209→          token: code,
+   210→          rememberMe,
+   211→        }),
+   212→      });
+   213→      const data = await res.json();
+   214→      if (!res.ok) {
+   215→        setTwoFactorError(data.error || t.twoFactor.invalidCode);
+   216→        setVerifying(false);
+   217→        return;
+   218→      }
+   219→      // Persist the remember-me choice (login is fully verified now).
+   220→      if (rememberMe) {
+   221→        localStorage.setItem(REMEMBER_LOGIN_KEY, login.trim());
+   222→      } else {
+   223→        localStorage.removeItem(REMEMBER_LOGIN_KEY);
+   224→      }
+   225→      // Success — cookie set, redirect (stealth-aware base).
+   226→      // Remember the default-password state (same flag as the
+   227→      // non-2FA login path) for the topbar banner. Same rotation
+   228→      // redirect as the non-2FA path (see comment above).
+   229→      if (data.usingDefaultPassword) {
+   230→        sessionStorage.setItem("ba_default_pw", "1");
+   231→        window.location.href = adminPath("/security");
+   232→      } else {
+   233→        sessionStorage.removeItem("ba_default_pw");
+   234→        window.location.href = adminPath("/");
+   235→      }
+   236→    } catch {
+   237→      setTwoFactorError(t.twoFactor.invalidCode);
+   238→      setVerifying(false);
+   239→    }
+   240→  };
+   241→
+   242→  const handleBackToCredentials = () => {
+   243→    setPhase("credentials");
+   244→    setTwoFactor(null);
+   245→    setTwoFactorError(null);
+   246→    setError("");
+   247→  };
+   248→
+   249→  return (
+   250→    <div className="login-bg min-h-screen relative overflow-hidden">
+   251→      {/* ============ Animated premium background (decorative) ============ */}
+   252→      <div
+   253→        aria-hidden
+   254→        className="absolute inset-0 pointer-events-none overflow-hidden"
+   255→      >
+   256→        {/* Slow-drifting dark grid + masked gold dots */}
+   257→        <div className="absolute inset-0 pattern-grid-dark login-grid-drift opacity-70" />
+   258→        <div className="absolute inset-0 pattern-dots login-dots-mask opacity-60" />
+   259→        {/* Layered floating brand orbs (calm, slow drift) */}
+   260→        <div className="login-orb login-orb-a" />
+   261→        <div className="login-orb login-orb-b" />
+   262→        {/* One slowly rotating dashed ring — subtle depth */}
+   263→        <div className="login-ring login-ring-1" />
+   264→        {/* Depth vignette */}
+   265→        <div className="absolute inset-0 login-vignette" />
+   266→      </div>
+   267→
+   268→      {/* ============ Content ============ */}
+   269→      <div className="relative z-10 min-h-screen flex items-center justify-center p-4 sm:p-6 lg:p-8">
+   270→        <div className="w-full max-w-6xl xl:max-w-7xl grid lg:grid-cols-2 items-center gap-12 xl:gap-20">
+   271→          {/* ---------- Decorative brand panel (lg+) ---------- */}
+   272→          <aside className="login-side-in relative hidden lg:block max-w-xl">
+   273→            {/* Brand row */}
+   274→            <div className="login-item login-d-1 flex items-center gap-4 mb-9">
+   275→              <div className="relative p-2 rounded-2xl bg-white/10 border border-white/15 backdrop-blur-sm login-logo-ring">
+   276→                <Image
+   277→                  src="/logo.jpeg"
+   278→                  alt="بلد الخير"
+   279→                  width={44}
+   280→                  height={44}
+   281→                  className="rounded-xl"
+   282→                />
+   283→              </div>
+   284→              <div className="min-w-0">
+   285→                <p
+   286→                  className="text-white font-bold text-xl leading-tight"
+   287→                  style={{ fontFamily: "var(--font-reem-kufi)" }}
+   288→                >
+   289→                  {side.orgName}
+   290→                </p>
+   291→                <p className="text-white/50 text-xs mt-0.5">{side.kicker}</p>
+   292→              </div>
+   293→            </div>
+   294→
+   295→            {/* Headline with gold gradient highlight */}
+   296→            <h2
+   297→              className="login-item login-d-2 text-4xl xl:text-[2.9rem] font-bold text-white leading-[1.25] mb-5"
+   298→              style={{ fontFamily: "var(--font-reem-kufi)" }}
+   299→            >
+   300→              {side.headlineA}{" "}
+   301→              <span className="login-gold-text">{side.headlineB}</span>
+   302→            </h2>
+   303→            <p className="login-item login-d-3 text-white/60 text-lg leading-relaxed mb-10">
+   304→              {side.subline}
+   305→            </p>
+   306→
+   307→            {/* Feature rows */}
+   308→            <ul className="space-y-3.5 mb-10">
+   309→              {side.features.map((feature, i) => {
+   310→                const FeatureIcon = SIDE_FEATURE_ICONS[i];
+   311→                return (
+   312→                  <li
+   313→                    key={feature.title}
+   314→                    className={cn("login-item", `login-d-${i + 4}`)}
+   315→                  >
+   316→                    <div className="login-side-card flex items-center gap-4 p-4 rounded-2xl bg-white/[0.055] border border-white/10 backdrop-blur-sm">
+   317→                      <span className="flex h-11 w-11 rounded-xl items-center justify-center flex-shrink-0 bg-gradient-to-br from-brand-400/25 to-gold-400/20 border border-white/10 text-gold-300">
+   318→                        <FeatureIcon className="h-5 w-5" />
+   319→                      </span>
+   320→                      <span className="min-w-0">
+   321→                        <span className="block text-white font-bold text-[0.95rem]">
+   322→                          {feature.title}
+   323→                        </span>
+   324→                        <span className="block text-white/50 text-sm mt-0.5">
+   325→                          {feature.desc}
+   326→                        </span>
+   327→                      </span>
+   328→                    </div>
+   329→                  </li>
+   330→                );
+   331→              })}
+   332→            </ul>
+   333→
+   334→            {/* Quote card */}
+   335→            <div className="login-item login-d-7 relative p-5 ps-6 rounded-2xl border border-gold-400/25 bg-gradient-to-br from-white/[0.05] to-transparent backdrop-blur-sm overflow-hidden">
+   336→              <span
+   337→                aria-hidden
+   338→                className="absolute inset-y-0 start-0 w-[3px] bg-gradient-to-b from-gold-300 via-gold-400 to-transparent"
+   339→              />
+   340→              <Quote
+   341→                aria-hidden
+   342→                className="absolute top-4 end-4 h-7 w-7 text-gold-400/25"
+   343→              />
+   344→              <p
+   345→                className="text-gold-100/90 font-medium text-base leading-relaxed"
+   346→                style={{ fontFamily: "var(--font-reem-kufi)" }}
+   347→              >
+   348→                {side.quote}
+   349→              </p>
+   350→              <p className="text-white/40 text-xs mt-2.5">— {side.quoteBy}</p>
+   351→            </div>
+   352→          </aside>
+   353→
+   354→          {/* ---------- Login card ---------- */}
+   355→          <div className="relative flex justify-center w-full">
+   356→            {/* Ambient halo behind the card */}
+   357→            <div aria-hidden className="login-halo" />
+   358→
+   359→            <div
+   360→              className="login-card-enter login-card relative w-full max-w-md rounded-3xl shadow-2xl overflow-hidden"
+   361→              style={{
+   362→                background: "rgba(251, 247, 241, 0.98)",
+   363→                backdropFilter: "blur(20px)",
+   364→              }}
+   365→            >
+   366→              {/* Animated gold accent line */}
+   367→              <div aria-hidden className="login-card-line" />
+   368→
+   369→              {/* Header */}
+   370→              <div className="p-8 text-center border-b border-brand-100">
+   371→                <div className="login-item login-d-1 relative inline-flex p-3 rounded-2xl bg-white shadow-lg mb-4 login-logo-ring">
+   372→                  <Image
+   373→                    src="/logo.jpeg"
+   374→                    alt="بلد الخير"
+   375→                    width={56}
+   376→                    height={56}
+   377→                    className="relative rounded-xl"
+   378→                  />
+   379→                </div>
+   380→
+   381→                {/* ============ Language selector — prominent premium
+   382→                    bilingual segmented control (العربية | English).
+   383→                    Lives INSIDE the card header so it is impossible to
+   384→                    miss on every breakpoint (mobile has no side panel).
+   385→                    One tap switches the entire login experience and
+   386→                    persists the choice (cookie + localStorage — no
+   387→                    flash on reload). Both languages are always visible
+   388→                    — no hidden or far-away control. ============ */}
+   389→                <div className="login-item login-d-2 mb-4">
+   390→                  <div
+   391→                    role="radiogroup"
+   392→                    aria-label={
+   393→                      locale === "ar"
+   394→                        ? "اختيار لغة صفحة تسجيل الدخول"
+   395→                        : "Login page language"
+   396→                    }
+   397→                    className="inline-flex items-center gap-1 rounded-full border border-brand-100 bg-white/85 backdrop-blur-sm p-1 shadow-sm"
+   398→                  >
+   399→                    <Languages
+   400→                      className="h-3.5 w-3.5 text-brand-500 mx-1.5 flex-shrink-0"
+   401→                      aria-hidden
+   402→                    />
+   403→                    {(["ar", "en"] as const).map((lng) => {
+   404→                      const active = locale === lng;
+   405→                      return (
+   406→                        <button
+   407→                          key={lng}
+   408→                          type="button"
+   409→                          role="radio"
+   410→                          aria-checked={active}
+   411→                          onClick={() => {
+   412→                            if (!active) toggleLocale();
+   413→                          }}
+   414→                          className={cn(
+   415→                            "min-w-[72px] px-4 py-1.5 rounded-full text-xs font-bold transition-all duration-300 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-300 active:scale-95",
+   416→                            active
+   417→                              ? "bg-gradient-to-b from-brand-500 to-brand-600 text-white shadow-md"
+   418→                              : "text-ink-soft hover:text-brand-600 hover:bg-brand-50",
+   419→                            lng === "en" && "tracking-wide",
+   420→                          )}
+   421→                          title={
+   422→                            lng === "ar"
+   423→                              ? "عرض صفحة تسجيل الدخول بالعربية"
+   424→                              : "View the login page in English"
+   425→                          }
+   426→                        >
+   427→                          {lng === "ar" ? "العربية" : "English"}
+   428→                        </button>
+   429→                      );
+   430→                    })}
+   431→                  </div>
+   432→                </div>
+   433→
+   434→                <h1
+   435→                  className="login-item login-d-2 login-title-gradient text-2xl font-bold text-ink mb-1"
+   436→                  style={{ fontFamily: "var(--font-reem-kufi)" }}
+   437→                >
+   438→                  {phase === "credentials"
+   439→                    ? t.auth.loginTitle
+   440→                    : t.twoFactor.loginTitle}
+   441→                </h1>
+   442→                <p className="login-item login-d-3 text-sm text-ink-soft">
+   443→                  {phase === "credentials"
+   444→                    ? t.auth.loginSubtitle
+   445→                    : t.twoFactor.loginSubtitle}
+   446→                </p>
+   447→              </div>
+   448→
+   449→              {/* ---------- Phase 1: Credentials ---------- */}
+   450→              {phase === "credentials" && (
+   451→                <form onSubmit={handleSubmit} className="p-8 space-y-5">
+   452→                  {error && (
+   453→                    <div className="login-error p-3 rounded-xl bg-coral-400/10 border border-coral-400/30 text-coral-600 text-sm font-medium text-center">
+   454→                      {error}
+   455→                    </div>
+   456→                  )}
+   457→
+   458→                  <div className="login-item login-d-3">
+   459→                    <label className="block text-sm font-medium text-ink mb-2">
+   460→                      {isRtl
+   461→                        ? "اسم المستخدم أو البريد الإلكتروني"
+   462→                        : "Username or Email"}
+   463→                    </label>
+   464→                    <div className="login-field relative">
+   465→                      <User className="login-field-icon absolute top-1/2 -translate-y-1/2 right-3 h-4 w-4 text-ink-soft" />
+   466→                      <input
+   467→                        type="text"
+   468→                        required
+   469→                        value={login}
+   470→                        onChange={(e) => setLogin(e.target.value)}
+   471→                        className="form-input pr-10"
+   472→                        placeholder={
+   473→                          isRtl
+   474→                            ? "admin أو admin@baladalkheir.org"
+   475→                            : "admin or admin@baladalkheir.org"
+   476→                        }
+   477→                        dir="ltr"
+   478→                        autoComplete="username"
+   479→                      />
+   480→                    </div>
+   481→                  </div>
+   482→
+   483→                  <div className="login-item login-d-4">
+   484→                    <label className="block text-sm font-medium text-ink mb-2">
+   485→                      {t.auth.password}
+   486→                    </label>
+   487→                    <div className="login-field relative">
+   488→                      <Lock className="login-field-icon absolute top-1/2 -translate-y-1/2 right-3 h-4 w-4 text-ink-soft" />
+   489→                      <input
+   490→                        type={showPassword ? "text" : "password"}
+   491→                        required
+   492→                        value={password}
+   493→                        onChange={(e) => setPassword(e.target.value)}
+   494→                        className="form-input pr-10 pl-10"
+   495→                        placeholder="••••••••"
+   496→                        dir="ltr"
+   497→                        autoComplete="current-password"
+   498→                      />
+   499→                      <button
+   500→                        type="button"
+   501→                        onClick={() => setShowPassword((v) => !v)}
+   502→                        className="login-field-icon absolute top-1/2 -translate-y-1/2 left-3 text-ink-soft hover:text-ink"
+   503→                        aria-label={
+   504→                          showPassword
+   505→                            ? t.auth.hidePassword
+   506→                            : t.auth.showPassword
+   507→                        }
+   508→                      >
+   509→                        {showPassword ? (
+   510→                          <EyeOff className="h-4 w-4" />
+   511→                        ) : (
+   512→                          <Eye className="h-4 w-4" />
+   513→                        )}
+   514→                      </button>
+   515→                    </div>
+   516→                  </div>
+   517→
+   518→                  {/* Premium "Remember me" toggle — 30-day session + saved
+   519→                      identifier on this device. Matches the dashboard's
+   520→                      switch design language (brand green when active). */}
+   521→                  <div className="login-item login-d-5">
+   522→                    <button
+   523→                      type="button"
+   524→                      onClick={() => setRememberMe((v) => !v)}
+   525→                      role="switch"
+   526→                      aria-checked={rememberMe}
+   527→                      className={cn(
+   528→                        "w-full flex items-center justify-between gap-3 py-2.5 px-3.5 rounded-xl border-2 transition group",
+   529→                        rememberMe
+   530→                          ? "border-brand-500 bg-brand-50/70"
+   531→                          : "border-brand-100 bg-cream/60 hover:border-brand-200",
+   532→                      )}
+   533→                    >
+   534→                      <span className="flex items-center gap-2.5 min-w-0">
+   535→                        <span
+   536→                          className={cn(
+   537→                            "w-8 h-8 rounded-lg flex items-center justify-center flex-shrink-0 transition-colors",
+   538→                            rememberMe
+   539→                              ? "bg-brand-500 text-white"
+   540→                              : "bg-white text-ink-soft group-hover:text-brand-500",
+   541→                          )}
+   542→                        >
+   543→                          {rememberMe ? (
+   544→                            <Check className="h-4 w-4" />
+   545→                          ) : (
+   546→                            <Clock className="h-4 w-4" />
+   547→                          )}
+   548→                        </span>
+   549→                        <span className="text-start min-w-0">
+   550→                          <span
+   551→                            className={cn(
+   552→                              "block text-sm font-bold transition-colors",
+   553→                              rememberMe ? "text-brand-700" : "text-ink",
+   554→                            )}
+   555→                          >
+   556→                            {t.auth.rememberMe}
+   557→                          </span>
+   558→                          <span className="block text-[10px] text-ink-soft truncate">
+   559→                            {rememberMe
+   560→                              ? t.auth.rememberMeHint
+   561→                              : t.auth.rememberMeSession}
+   562→                          </span>
+   563→                        </span>
+   564→                      </span>
+   565→                      {/* Switch knob */}
+   566→                      <span
+   567→                        className={cn(
+   568→                          "w-11 h-6 rounded-full relative transition-colors flex-shrink-0",
+   569→                          rememberMe ? "bg-brand-500" : "bg-ink-soft/25",
+   570→                        )}
+   571→                      >
+   572→                        <span
+   573→                          className={cn(
+   574→                            "absolute top-0.5 w-5 h-5 rounded-full bg-white shadow transition-all",
+   575→                            isRtl
+   576→                              ? rememberMe
+   577→                                ? "right-0.5"
+   578→                                : "right-[22px]"
+   579→                              : rememberMe
+   580→                                ? "left-[22px]"
+   581→                                : "left-0.5",
+   582→                          )}
+   583→                        />
+   584→                      </span>
+   585→                    </button>
+   586→                  </div>
+   587→
+   588→                  <button
+   589→                    type="submit"
+   590→                    disabled={loading}
+   591→                    className="login-btn login-item login-d-6 btn-primary w-full justify-center disabled:opacity-60"
+   592→                  >
+   593→                    {loading ? (
+   594→                      <>
+   595→                        <Loader2 className="h-5 w-5 animate-spin" />
+   596→                        {t.auth.loggingIn}
+   597→                      </>
+   598→                    ) : (
+   599→                      t.auth.login
+   600→                    )}
+   601→                  </button>
+   602→
+   603→                  {/* Demo credentials hint — DEV ONLY. Never shown in production. */}
+   604→                  {process.env.NODE_ENV !== "production" && (
+   605→                    <div className="login-item login-d-7 text-center pt-2">
+   606→                      <p className="text-xs text-ink-soft">
+   607→                        {t.auth.demoCredentials}
+   608→                      </p>
+   609→                    </div>
+   610→                  )}
+   611→                </form>
+   612→              )}
+   613→
+   614→              {/* ---------- Phase 2: 2FA code ---------- */}
+   615→              {phase === "two-factor" && (
+   616→                <div className="p-8 space-y-5">
+   617→                  {/* Shield icon */}
+   618→                  <div className="login-item login-d-1 flex justify-center mb-2">
+   619→                    <div
+   620→                      className="login-logo-ring relative w-16 h-16 rounded-2xl flex items-center justify-center"
+   621→                      style={{
+   622→                        background:
+   623→                          "linear-gradient(135deg, #1E6B5C 0%, #2D8B6E 100%)",
+   624→                      }}
+   625→                    >
+   626→                      <ShieldCheck className="relative h-8 w-8 text-white" />
+   627→                    </div>
+   628→                  </div>
+   629→
+   630→                  <p className="login-item login-d-2 text-sm text-ink-soft text-center">
+   631→                    {t.twoFactor.loginHint}
+   632→                  </p>
+   633→
+   634→                  <div className="login-item login-d-3">
+   635→                    <TwoFactorInput
+   636→                      error={twoFactorError}
+   637→                      disabled={verifying}
+   638→                      onSubmit={handleTwoFactorSubmit}
+   639→                      label={t.twoFactor.enterCode}
+   640→                    />
+   641→                  </div>
+   642→
+   643→                  {twoFactorError && (
+   644→                    <div className="login-error p-3 rounded-xl bg-coral-400/10 border border-coral-400/30 text-coral-600 text-sm font-medium text-center">
+   645→                      {twoFactorError}
+   646→                    </div>
+   647→                  )}
+   648→
+   649→                  {verifying && (
+   650→                    <div className="login-item flex items-center justify-center gap-2 text-sm text-ink-soft">
+   651→                      <Loader2 className="h-4 w-4 animate-spin" />
+   652→                      {t.twoFactor.verifying}
+   653→                    </div>
+   654→                  )}
+   655→
+   656→                  {/* Backup code hint */}
+   657→                  <p className="login-item login-d-4 text-[11px] text-ink-soft/70 text-center">
+   658→                    {t.twoFactor.orUseBackup}
+   659→                  </p>
+   660→
+   661→                  {/* Back button */}
+   662→                  <div className="login-item login-d-5">
+   663→                    <button
+   664→                      type="button"
+   665→                      onClick={handleBackToCredentials}
+   666→                      disabled={verifying}
+   667→                      className="w-full py-3 px-4 rounded-xl bg-cream hover:bg-cream-dark text-ink font-bold text-sm transition disabled:opacity-50 flex items-center justify-center gap-2"
+   668→                    >
+   669→                      <ArrowRight
+   670→                        className={cn(
+   671→                          "h-4 w-4",
+   672→                          isRtl ? "rotate-0" : "rotate-180",
+   673→                        )}
+   674→                      />
+   675→                      {t.twoFactor.back}
+   676→                    </button>
+   677→                  </div>
+   678→                </div>
+   679→              )}
+   680→
+   681→              {/* Footer */}
+   682→              <div className="login-item login-d-7 px-8 pb-6 text-center">
+   683→                <a
+   684→                  href="/"
+   685→                  className="login-footer-link text-xs text-brand-600 hover:underline"
+   686→                >
+   687→                  {t.auth.backToSite}
+   688→                </a>
+   689→              </div>
+   690→            </div>
+   691→          </div>
+   692→        </div>
+   693→      </div>
+   694→    </div>
+   695→  );
+   696→}
+   697→

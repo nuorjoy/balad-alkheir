@@ -1,0 +1,663 @@
+   890→              value={stats.pending}
+   891→              icon={Clock}
+   892→              color="gold"
+   893→              subtitle={t.proofs.tabPending}
+   894→            />
+   895→            <StatCard
+   896→              label={t.proofs.statConfirmed}
+   897→              value={stats.confirmed}
+   898→              icon={BadgeCheck}
+   899→              color="green"
+   900→              subtitle={t.proofs.tabConfirmed}
+   901→            />
+   902→            <StatCard
+   903→              label={t.proofs.statRejected}
+   904→              value={stats.rejected}
+   905→              icon={XCircle}
+   906→              color="coral"
+   907→              subtitle={t.proofs.tabRejected}
+   908→            />
+   909→            <StatCard
+   910→              label={t.proofs.statCancelled}
+   911→              value={stats.cancelled}
+   912→              icon={Ban}
+   913→              color="blue"
+   914→              subtitle={t.proofs.tabCancelled}
+   915→            />
+   916→          </div>
+   917→        )
+   918→      )}
+   919→
+   920→      {/* ============ Tabs + Search ============ */}
+   921→      <div className="flex flex-col md:flex-row md:items-center gap-3">
+   922→        <div
+   923→          className="flex items-center gap-1.5 overflow-x-auto admin-scrollbar pb-1 md:pb-0"
+   924→          role="tablist"
+   925→          aria-label={t.common.status}
+   926→        >
+   927→          {tabs.map((tab) => (
+   928→            <button
+   929→              key={tab.key}
+   930→              role="tab"
+   931→              aria-selected={statusTab === tab.key}
+   932→              onClick={() => setStatusTab(tab.key)}
+   933→              className={cn(
+   934→                "flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold whitespace-nowrap transition-all border",
+   935→                statusTab === tab.key
+   936→                  ? "bg-brand-600 text-white border-brand-600 shadow-md"
+   937→                  : "bg-white text-ink-soft border-brand-100 hover:bg-brand-50 hover:text-brand-700"
+   938→              )}
+   939→            >
+   940→              {tab.label}
+   941→              <span
+   942→                className={cn(
+   943→                  "px-1.5 py-0.5 rounded-md text-[10px] font-bold min-w-6",
+   944→                  statusTab === tab.key
+   945→                    ? "bg-white/20 text-white"
+   946→                    : "bg-brand-50 text-brand-700"
+   947→                )}
+   948→              >
+   949→                {tab.count}
+   950→              </span>
+   951→            </button>
+   952→          ))}
+   953→        </div>
+   954→
+   955→        <div className="relative md:ms-auto flex-1 md:max-w-xs">
+   956→          <Search
+   957→            className={cn(
+   958→              "absolute top-1/2 -translate-y-1/2 h-4 w-4 text-ink-soft/60",
+   959→              isRtl ? "right-3" : "left-3"
+   960→            )}
+   961→          />
+   962→          <input
+   963→            type="search"
+   964→            value={search}
+   965→            onChange={(e) => setSearch(e.target.value)}
+   966→            placeholder={t.proofs.search}
+   967→            className="w-full h-10 rounded-xl bg-white border border-brand-100 text-sm text-ink placeholder:text-ink-soft/60 focus:outline-none focus:ring-2 focus:ring-brand-200 focus:border-brand-300 transition ps-9 pe-9"
+   968→            aria-label={t.proofs.search}
+   969→          />
+   970→          {search && (
+   971→            <button
+   972→              onClick={() => setSearch("")}
+   973→              className={cn(
+   974→                "absolute top-1/2 -translate-y-1/2 w-5 h-5 flex items-center justify-center text-ink-soft/60 hover:text-ink",
+   975→                isRtl ? "left-3" : "right-3"
+   976→              )}
+   977→              aria-label={t.common.cancel}
+   978→            >
+   979→              <XCircle className="h-4 w-4" />
+   980→            </button>
+   981→          )}
+   982→        </div>
+   983→      </div>
+   984→
+   985→      {/* ============ Content — compact premium cards ============ */}
+   986→      {error ? (
+   987→        <ErrorState message={error} onRetry={refresh} />
+   988→      ) : showSkeleton ? (
+   989→        <SkeletonProofCards count={6} />
+   990→      ) : filteredEmpty ? (
+   991→        <EmptyState
+   992→          icon={FileCheck2}
+   993→          title={isFiltered ? t.proofs.emptyFiltered : t.proofs.empty}
+   994→          message={isFiltered ? undefined : t.proofs.emptyHint}
+   995→        />
+   996→      ) : (
+   997→        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+   998→          {proofs.map((proof) => {
+   999→            const busy = actionId === proof.id;
+  1000→            const undecided = isUndecided(proof.status);
+  1001→            const decided =
+  1002→              proof.status === "CONFIRMED" || proof.status === "REJECTED";
+  1003→            return (
+  1004→              <article
+  1005→                key={proof.id}
+  1006→                className={cn(
+  1007→                  "group bg-white rounded-xl border border-brand-50 overflow-hidden shadow-sm",
+  1008→                  "hover:shadow-md hover:border-brand-200 transition-all flex",
+  1009→                  proof.status === "CANCELLED" && "opacity-[0.82]"
+  1010→                )}
+  1011→              >
+  1012→                {/* Receipt thumbnail — click opens lightbox / proof */}
+  1013→                <button
+  1014→                  onClick={() =>
+  1015→                    proof.imageUrl ? setLightbox(proof.imageUrl) : openProof(proof)
+  1016→                  }
+  1017→                  className="relative w-[76px] flex-shrink-0 bg-gradient-to-br from-brand-50 to-cream-dark flex items-center justify-center overflow-hidden"
+  1018→                  style={{ minHeight: 116 }}
+  1019→                  aria-label={t.proofs.viewProof}
+  1020→                >
+  1021→                  {proof.imageUrl ? (
+  1022→                    <img
+  1023→                      src={proof.imageUrl}
+  1024→                      alt={`${t.proofs.receiptImage} — ${proof.donorName}`}
+  1025→                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+  1026→                      loading="lazy"
+  1027→                    />
+  1028→                  ) : (
+  1029→                    <div className="text-center p-1.5">
+  1030→                      <ImageIcon className="h-6 w-6 text-brand-200 mx-auto" />
+  1031→                      <p className="text-[9px] text-ink-soft/70 mt-0.5 font-medium">
+  1032→                        {t.proofs.noImage}
+  1033→                      </p>
+  1034→                    </div>
+  1035→                  )}
+  1036→                  <span className="absolute bottom-1 inset-x-1 py-0.5 rounded-lg bg-black/60 text-white text-[9px] font-bold opacity-0 group-hover:opacity-100 transition flex items-center justify-center gap-1">
+  1037→                    <Eye className="h-2.5 w-2.5" />
+  1038→                    {t.proofs.viewProof}
+  1039→                  </span>
+  1040→                </button>
+  1041→
+  1042→                {/* Body — click opens the proof (buttons stop propagation) */}
+  1043→                <div
+  1044→                  className="flex-1 p-3 min-w-0 flex flex-col cursor-pointer"
+  1045→                  onClick={() => openProof(proof)}
+  1046→                  title={t.proofs.viewProof}
+  1047→                >
+  1048→                  <div className="flex items-start justify-between gap-1.5">
+  1049→                    <div className="flex items-center gap-2 min-w-0">
+  1050→                      <DonorAvatar name={proof.donorName} />
+  1051→                      <div className="min-w-0">
+  1052→                        <h3
+  1053→                          className="font-bold text-[13px] text-ink truncate group-hover:text-brand-700 transition"
+  1054→                          title={proof.donorName}
+  1055→                        >
+  1056→                          {proof.donorName}
+  1057→                        </h3>
+  1058→                        <p
+  1059→                          className="text-[10px] text-ink-soft truncate mt-0.5 flex items-center gap-1"
+  1060→                          dir="ltr"
+  1061→                        >
+  1062→                          <Phone className="h-2.5 w-2.5 flex-shrink-0" />
+  1063→                          {proof.phone}
+  1064→                        </p>
+  1065→                      </div>
+  1066→                    </div>
+  1067→                    <StatusChip status={proof.status} locale={locale} />
+  1068→                  </div>
+  1069→
+  1070→                  <div className="flex items-center gap-1 flex-wrap mt-2">
+  1071→                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-brand-50 text-brand-700 text-[9px] font-bold max-w-full truncate">
+  1072→                      {getMethodLabel(proof)}
+  1073→                    </span>
+  1074→                    {proof.amount && (
+  1075→                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-gold-50 text-gold-700 text-[9px] font-bold tabular-nums" dir="ltr">
+  1076→                        {formatAmountWithCurrency(proof.amount, proof.currency)}
+  1077→                      </span>
+  1078→                    )}
+  1079→                    {proof.reference && (
+  1080→                      <span
+  1081→                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-cream-dark text-ink-soft text-[9px] font-bold max-w-[90px] truncate"
+  1082→                        title={proof.reference}
+  1083→                        dir="ltr"
+  1084→                      >
+  1085→                        #{proof.reference}
+  1086→                      </span>
+  1087→                    )}
+  1088→                  </div>
+  1089→
+  1090→                  {/* Status-scoped action bar (see header comment) */}
+  1091→                  <div
+  1092→                    className="flex items-center justify-between mt-auto pt-2.5 gap-1.5"
+  1093→                    onClick={(e) => e.stopPropagation()}
+  1094→                  >
+  1095→                    <span className="text-[9px] text-ink-soft/80 font-medium">
+  1096→                      {timeAgo(proof.createdAt, locale)}
+  1097→                    </span>
+  1098→                    <div className="flex items-center gap-1">
+  1099→                      {undecided && (
+  1100→                        <>
+  1101→                          {/* Quick confirm */}
+  1102→                          <button
+  1103→                            onClick={() => quickStatus(proof, "CONFIRMED")}
+  1104→                            disabled={busy}
+  1105→                            title={t.proofs.confirmProof}
+  1106→                            aria-label={t.proofs.confirmProof}
+  1107→                            className="w-7 h-7 flex items-center justify-center rounded-lg bg-green-50 text-green-600 hover:bg-green-100 transition disabled:opacity-50"
+  1108→                          >
+  1109→                            {busy ? (
+  1110→                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+  1111→                            ) : (
+  1112→                              <BadgeCheck className="h-3.5 w-3.5" />
+  1113→                            )}
+  1114→                          </button>
+  1115→                          {/* Quick reject */}
+  1116→                          <button
+  1117→                            onClick={() => quickStatus(proof, "REJECTED")}
+  1118→                            disabled={busy}
+  1119→                            title={t.proofs.rejectProof}
+  1120→                            aria-label={t.proofs.rejectProof}
+  1121→                            className="w-7 h-7 flex items-center justify-center rounded-lg bg-coral-400/10 text-coral-500 hover:bg-coral-400/20 transition disabled:opacity-50"
+  1122→                          >
+  1123→                            <XCircle className="h-3.5 w-3.5" />
+  1124→                          </button>
+  1125→                          {/* Quick cancel (void — terminal): opens a
+  1126→                              confirm dialog, NOT an instant apply */}
+  1127→                          <button
+  1128→                            onClick={() =>
+  1129→                              handleStatusChange("CANCELLED", proof)
+  1130→                            }
+  1131→                            disabled={busy}
+  1132→                            title={t.proofs.cancelProof}
+  1133→                            aria-label={t.proofs.cancelProof}
+  1134→                            className="w-7 h-7 flex items-center justify-center rounded-lg bg-slate-100 text-slate-500 hover:bg-slate-200 transition disabled:opacity-50"
+  1135→                          >
+  1136→                            <Ban className="h-3.5 w-3.5" />
+  1137→                          </button>
+  1138→                          {/* WhatsApp */}
+  1139→                          <button
+  1140→                            onClick={() => replyWhatsApp(proof)}
+  1141→                            title={t.proofs.whatsappReply}
+  1142→                            aria-label={t.proofs.whatsappReply}
+  1143→                            className="w-7 h-7 flex items-center justify-center rounded-lg bg-brand-50 text-brand-600 hover:bg-brand-100 transition"
+  1144→                          >
+  1145→                            <MessageCircle className="h-3.5 w-3.5" />
+  1146→                          </button>
+  1147→                          {/* View */}
+  1148→                          <button
+  1149→                            onClick={() => openProof(proof)}
+  1150→                            title={t.proofs.viewProof}
+  1151→                            aria-label={t.proofs.viewProof}
+  1152→                            className="h-7 px-2 flex items-center justify-center gap-1 rounded-lg bg-brand-600 text-white text-[9px] font-bold hover:bg-brand-700 transition"
+  1153→                          >
+  1154→                            <Eye className="h-3 w-3" />
+  1155→                          </button>
+  1156→                        </>
+  1157→                      )}
+  1158→                      {decided && (
+  1159→                        /* Back to pending — the only undo for a decision */
+  1160→                        <button
+  1161→                          onClick={() => quickStatus(proof, "PENDING")}
+  1162→                          disabled={busy}
+  1163→                          title={t.proofs.revertPending}
+  1164→                          aria-label={t.proofs.revertPending}
+  1165→                          className="h-7 px-2.5 flex items-center justify-center gap-1 rounded-lg bg-white border border-gold-200 text-gold-700 hover:bg-gold-50 transition text-[9px] font-bold disabled:opacity-50"
+  1166→                        >
+  1167→                          {busy ? (
+  1168→                            <Loader2 className="h-3 w-3 animate-spin" />
+  1169→                          ) : (
+  1170→                            <Undo2 className="h-3 w-3" />
+  1171→                          )}
+  1172→                          <span className="hidden sm:inline">
+  1173→                            {t.proofs.revertPending}
+  1174→                          </span>
+  1175→                        </button>
+  1176→                      )}
+  1177→                      {/* Delete — available in EVERY status */}
+  1178→                      <button
+  1179→                        onClick={() => setDeleteTarget(proof)}
+  1180→                        title={t.common.delete}
+  1181→                        aria-label={t.common.delete}
+  1182→                        className="w-7 h-7 flex items-center justify-center rounded-lg bg-coral-400/10 text-coral-500 hover:bg-coral-400/20 transition"
+  1183→                      >
+  1184→                        <Trash2 className="h-3.5 w-3.5" />
+  1185→                      </button>
+  1186→                    </div>
+  1187→                  </div>
+  1188→                </div>
+  1189→              </article>
+  1190→            );
+  1191→          })}
+  1192→        </div>
+  1193→      )}
+  1194→
+  1195→      {/* ============ Detail modal ============ */}
+  1196→      <Modal
+  1197→        open={!!viewing}
+  1198→        onClose={() => setViewing(null)}
+  1199→        title={`${t.proofs.viewProof} — ${viewing?.donorName ?? ""}`}
+  1200→        size="lg"
+  1201→      >
+  1202→        {viewing && (
+  1203→          <div className="space-y-5">
+  1204→            {/* Status header + tracking code (round 19) */}
+  1205→            <div className="flex items-center justify-between gap-3 flex-wrap">
+  1206→              <div className="flex items-center gap-2 flex-wrap">
+  1207→                <StatusChip status={viewing.status} locale={locale} size="md" />
+  1208→                {/* Tracking code badge — always visible in the modal so
+  1209→                    the admin can read/share it with the donor */}
+  1210→                {viewing.trackingCode && (
+  1211→                  <a
+  1212→                    href={`/track?code=${viewing.trackingCode}`}
+  1213→                    target="_blank"
+  1214→                    rel="noopener noreferrer"
+  1215→                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-gold-50 border border-gold-200 text-gold-800 text-[11px] font-bold hover:bg-gold-100 transition font-mono tracking-wider"
+  1216→                    title={locale === "ar" ? "فتح صفحة المتابعة" : "Open tracking page"}
+  1217→                  >
+  1218→                    <Hash className="h-3 w-3" />
+  1219→                    {viewing.trackingCode}
+  1220→                  </a>
+  1221→                )}
+  1222→              </div>
+  1223→              <span className="text-[11px] text-ink-soft">
+  1224→                {t.proofs.submittedAt}: {formatFullDate(viewing.createdAt, locale)}
+  1225→              </span>
+  1226→            </div>
+  1227→
+  1228→            {/* Donor + method info grid */}
+  1229→            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+  1230→              <div className="p-3.5 rounded-xl bg-white border border-brand-50">
+  1231→                <p className="text-[10px] font-bold text-ink-soft uppercase tracking-wide mb-1">
+  1232→                  {t.proofs.donorName}
+  1233→                </p>
+  1234→                <p className="text-sm font-bold text-ink">{viewing.donorName}</p>
+  1235→              </div>
+  1236→              <div className="p-3.5 rounded-xl bg-white border border-brand-50">
+  1237→                <p className="text-[10px] font-bold text-ink-soft uppercase tracking-wide mb-1">
+  1238→                  {t.proofs.phone}
+  1239→                </p>
+  1240→                <div className="flex items-center gap-2">
+  1241→                  <p className="text-sm font-bold text-ink" dir="ltr">
+  1242→                    {viewing.phone}
+  1243→                  </p>
+  1244→                  <button
+  1245→                    onClick={() => copyPhone(viewing)}
+  1246→                    className="w-6 h-6 flex items-center justify-center rounded-md bg-brand-50 text-brand-600 hover:bg-brand-100 transition"
+  1247→                    aria-label={t.proofs.copyPhone}
+  1248→                    title={t.proofs.copyPhone}
+  1249→                  >
+  1250→                    <Copy className="h-3 w-3" />
+  1251→                  </button>
+  1252→                  <button
+  1253→                    onClick={() => replyWhatsApp(viewing)}
+  1254→                    className="w-6 h-6 flex items-center justify-center rounded-md bg-brand-50 text-brand-600 hover:bg-brand-100 transition"
+  1255→                    aria-label={t.proofs.whatsappReply}
+  1256→                    title={t.proofs.whatsappReply}
+  1257→                  >
+  1258→                    <MessageCircle className="h-3 w-3" />
+  1259→                  </button>
+  1260→                </div>
+  1261→              </div>
+  1262→              <div className="p-3.5 rounded-xl bg-white border border-brand-50">
+  1263→                <p className="text-[10px] font-bold text-ink-soft uppercase tracking-wide mb-1">
+  1264→                  {t.proofs.method}
+  1265→                </p>
+  1266→                <p className="text-sm font-bold text-ink">{viewingMethodLabel || viewing.method}</p>
+  1267→              </div>
+  1268→              <div className="p-3.5 rounded-xl bg-white border border-brand-50">
+  1269→                <p className="text-[10px] font-bold text-ink-soft uppercase tracking-wide mb-1">
+  1270→                  {t.proofs.amount}
+  1271→                </p>
+  1272→                <p
+  1273→                  className="text-sm font-bold text-gold-700 tabular-nums"
+  1274→                  dir="ltr"
+  1275→                >
+  1276→                  {viewing.amount
+  1277→                    ? formatAmountWithCurrency(viewing.amount, viewing.currency)
+  1278→                    : "—"}
+  1279→                </p>
+  1280→              </div>
+  1281→              {viewing.reference && (
+  1282→                <div className="p-3.5 rounded-xl bg-white border border-brand-50">
+  1283→                  <p className="text-[10px] font-bold text-ink-soft uppercase tracking-wide mb-1">
+  1284→                    {t.proofs.reference}
+  1285→                  </p>
+  1286→                  <p className="text-sm font-bold text-ink" dir="ltr">
+  1287→                    {viewing.reference}
+  1288→                  </p>
+  1289→                </div>
+  1290→              )}
+  1291→              <div className="p-3.5 rounded-xl bg-white border border-brand-50">
+  1292→                <p className="text-[10px] font-bold text-ink-soft uppercase tracking-wide mb-1">
+  1293→                  {t.proofs.reviewedAt}
+  1294→                </p>
+  1295→                <p className="text-sm text-ink">
+  1296→                  {viewing.reviewedAt
+  1297→                    ? formatFullDate(viewing.reviewedAt, locale)
+  1298→                    : "—"}
+  1299→                  {(viewing.reviewerNameAr || viewing.reviewerNameEn) && (
+  1300→                    <span className="text-ink-soft text-[11px] block mt-0.5">
+  1301→                      {t.proofs.reviewedBy}:{" "}
+  1302→                      {locale === "ar"
+  1303→                        ? viewing.reviewerNameAr
+  1304→                        : viewing.reviewerNameEn}
+  1305→                    </span>
+  1306→                  )}
+  1307→                </p>
+  1308→              </div>
+  1309→            </div>
+  1310→
+  1311→            {/* Donor note */}
+  1312→            {viewing.note && (
+  1313→              <div className="p-3.5 rounded-xl bg-gold-50/60 border border-gold-200">
+  1314→                <p className="text-[10px] font-bold text-gold-700 uppercase tracking-wide mb-1">
+  1315→                  {t.proofs.donorNote}
+  1316→                </p>
+  1317→                <p className="text-sm text-ink leading-relaxed whitespace-pre-wrap">
+  1318→                  {viewing.note}
+  1319→                </p>
+  1320→              </div>
+  1321→            )}
+  1322→
+  1323→            {/* Receipt image */}
+  1324→            {viewing.imageUrl && (
+  1325→              <div>
+  1326→                <p className="text-[10px] font-bold text-ink-soft uppercase tracking-wide mb-2 flex items-center gap-1.5">
+  1327→                  <ImageIcon className="h-3.5 w-3.5" />
+  1328→                  {t.proofs.receiptImage}
+  1329→                </p>
+  1330→                <button
+  1331→                  onClick={() => setLightbox(viewing.imageUrl)}
+  1332→                  className="block w-full rounded-xl overflow-hidden border border-brand-100 group"
+  1333→                >
+  1334→                  <img
+  1335→                    src={viewing.imageUrl}
+  1336→                    alt={`${t.proofs.receiptImage} — ${viewing.donorName}`}
+  1337→                    className="w-full max-h-72 object-contain bg-cream group-hover:scale-[1.02] transition-transform duration-300"
+  1338→                  />
+  1339→                </button>
+  1340→                <a
+  1341→                  href={viewing.imageUrl}
+  1342→                  download
+  1343→                  className="mt-2 inline-flex items-center gap-1.5 text-xs font-bold text-brand-600 hover:text-brand-700 hover:underline"
+  1344→                  onClick={(e) => e.stopPropagation()}
+  1345→                >
+  1346→                  <Download className="h-3.5 w-3.5" />
+  1347→                  {t.proofs.downloadImage}
+  1348→                </a>
+  1349→              </div>
+  1350→            )}
+  1351→
+  1352→            {/* Admin note */}
+  1353→            <div>
+  1354→              <p className="text-[10px] font-bold text-ink-soft uppercase tracking-wide mb-2 flex items-center gap-1.5">
+  1355→                <StickyNote className="h-3.5 w-3.5" />
+  1356→                {t.proofs.adminNote}
+  1357→              </p>
+  1358→              <textarea
+  1359→                value={noteDraft}
+  1360→                onChange={(e) => setNoteDraft(e.target.value)}
+  1361→                placeholder={t.proofs.adminNoteHint}
+  1362→                rows={3}
+  1363→                maxLength={1000}
+  1364→                className="w-full rounded-xl border border-brand-100 bg-white text-sm text-ink placeholder:text-ink-soft/60 focus:outline-none focus:ring-2 focus:ring-brand-200 focus:border-brand-300 transition p-3 resize-y"
+  1365→                dir={isRtl ? "rtl" : "ltr"}
+  1366→              />
+  1367→              <div className="flex items-center justify-between mt-2">
+  1368→                <span className="text-[10px] text-ink-soft/70">
+  1369→                  {noteDraft.length}/1000
+  1370→                </span>
+  1371→                <button
+  1372→                  onClick={saveNote}
+  1373→                  disabled={noteSaving || noteDraft === (viewing.adminNote ?? "")}
+  1374→                  className="h-9 px-4 flex items-center gap-1.5 rounded-xl bg-white border border-brand-200 text-xs font-bold text-brand-700 hover:bg-brand-50 transition disabled:opacity-50 disabled:cursor-not-allowed"
+  1375→                >
+  1376→                  {noteSaving ? (
+  1377→                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+  1378→                  ) : (
+  1379→                    <Check className="h-3.5 w-3.5" />
+  1380→                  )}
+  1381→                  {t.proofs.adminNoteSave}
+  1382→                </button>
+  1383→              </div>
+  1384→            </div>
+  1385→
+  1386→            {/* ============ Review actions — strictly status-scoped ============
+  1387→                • PENDING / REVIEWED → confirm | reject | cancel (+ mark reviewed)
+  1388→                • CONFIRMED / REJECTED → back-to-pending only
+  1389→                • CANCELLED → nothing (delete stays, pinned to the end) */}
+  1390→            <div className="flex items-center gap-2 flex-wrap pt-1 border-t border-brand-100">
+  1391→              {isUndecided(viewing.status) && (
+  1392→                <>
+  1393→                  <button
+  1394→                    onClick={() => handleStatusChange("CONFIRMED")}
+  1395→                    disabled={confirming}
+  1396→                    className="h-10 px-4 flex items-center gap-1.5 rounded-xl text-xs font-bold text-white shadow-md transition hover:shadow-lg hover:-translate-y-0.5 disabled:opacity-50"
+  1397→                    style={{ background: "linear-gradient(135deg, #2D8B6E, #1E6B5C)" }}
+  1398→                  >
+  1399→                    <BadgeCheck className="h-4 w-4" />
+  1400→                    {t.proofs.confirmProof}
+  1401→                  </button>
+  1402→                  <button
+  1403→                    onClick={() => handleStatusChange("REJECTED")}
+  1404→                    disabled={confirming}
+  1405→                    className="h-10 px-4 flex items-center gap-1.5 rounded-xl text-xs font-bold text-white shadow-md transition hover:shadow-lg hover:-translate-y-0.5 disabled:opacity-50"
+  1406→                    style={{ background: "linear-gradient(135deg, #D45D3E, #B04A30)" }}
+  1407→                  >
+  1408→                    <XCircle className="h-4 w-4" />
+  1409→                    {t.proofs.rejectProof}
+  1410→                  </button>
+  1411→                  <button
+  1412→                    onClick={() => handleStatusChange("CANCELLED")}
+  1413→                    disabled={confirming}
+  1414→                    className="h-10 px-4 flex items-center gap-1.5 rounded-xl bg-white border border-slate-300 text-slate-600 text-xs font-bold hover:bg-slate-50 transition disabled:opacity-50"
+  1415→                    title={t.proofs.cancelDesc}
+  1416→                  >
+  1417→                    <Ban className="h-4 w-4" />
+  1418→                    {t.proofs.cancelProof}
+  1419→                  </button>
+  1420→                  {viewing.status === "PENDING" && (
+  1421→                    <button
+  1422→                      onClick={() => quickStatus(viewing, "REVIEWED")}
+  1423→                      disabled={confirming}
+  1424→                      className="h-10 px-4 flex items-center gap-1.5 rounded-xl bg-white border border-blue-200 text-xs font-bold text-blue-700 hover:bg-blue-50 transition disabled:opacity-50"
+  1425→                    >
+  1426→                      <Clock className="h-4 w-4" />
+  1427→                      {t.proofs.markReviewed}
+  1428→                    </button>
+  1429→                  )}
+  1430→                </>
+  1431→              )}
+  1432→              {(viewing.status === "REVIEWED" ||
+  1433→                viewing.status === "CONFIRMED" ||
+  1434→                viewing.status === "REJECTED") && (
+  1435→                <button
+  1436→                  onClick={() => quickStatus(viewing, "PENDING")}
+  1437→                  disabled={confirming}
+  1438→                  className="h-10 px-4 flex items-center gap-1.5 rounded-xl bg-white border border-gold-200 text-xs font-bold text-gold-700 hover:bg-gold-50 transition disabled:opacity-50"
+  1439→                >
+  1440→                  <Clock className="h-4 w-4" />
+  1441→                  {t.proofs.revertPending}
+  1442→                </button>
+  1443→              )}
+  1444→              {/* Delete — the ONE action that survives every status */}
+  1445→              <button
+  1446→                onClick={() => setDeleteTarget(viewing)}
+  1447→                className={cn(
+  1448→                  "h-10 px-4 flex items-center gap-1.5 rounded-xl bg-white border border-coral-400/30 text-xs font-bold text-coral-600 hover:bg-coral-400/10 transition",
+  1449→                  isUndecided(viewing.status) ? "ms-auto" : undefined
+  1450→                )}
+  1451→              >
+  1452→                <Trash2 className="h-4 w-4" />
+  1453→                {t.common.delete}
+  1454→              </button>
+  1455→            </div>
+  1456→          </div>
+  1457→        )}
+  1458→      </Modal>
+  1459→
+  1460→      {/* ============ Image lightbox ============ */}
+  1461→      {lightbox && (
+  1462→        <div
+  1463→          className="fixed inset-0 z-[110] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm"
+  1464→          role="dialog"
+  1465→          aria-modal="true"
+  1466→          aria-label={t.proofs.receiptImage}
+  1467→          onClick={() => setLightbox(null)}
+  1468→        >
+  1469→          <div
+  1470→            className="relative max-w-3xl w-full"
+  1471→            onClick={(e) => e.stopPropagation()}
+  1472→          >
+  1473→            <img
+  1474→              src={lightbox}
+  1475→              alt={t.proofs.receiptImage}
+  1476→              className="w-full max-h-[80vh] object-contain rounded-2xl shadow-2xl"
+  1477→            />
+  1478→            <div className="mt-3 flex items-center justify-center gap-2">
+  1479→              <a
+  1480→                href={lightbox}
+  1481→                download
+  1482→                className="h-10 px-4 flex items-center gap-1.5 rounded-xl bg-white text-xs font-bold text-ink hover:bg-cream transition"
+  1483→              >
+  1484→                <Download className="h-4 w-4 text-brand-600" />
+  1485→                {t.proofs.downloadImage}
+  1486→              </a>
+  1487→              <button
+  1488→                onClick={() => setLightbox(null)}
+  1489→                className="h-10 px-4 flex items-center gap-1.5 rounded-xl bg-white/10 text-white text-xs font-bold hover:bg-white/20 transition border border-white/20"
+  1490→              >
+  1491→                <ChevronLeft className="h-4 w-4" />
+  1492→                {t.common.close}
+  1493→              </button>
+  1494→            </div>
+  1495→            <button
+  1496→              onClick={() => setLightbox(null)}
+  1497→              className="absolute -top-3 -end-3 w-9 h-9 flex items-center justify-center rounded-full bg-white text-ink shadow-lg hover:bg-cream transition"
+  1498→              aria-label={t.common.close}
+  1499→            >
+  1500→              <XCircle className="h-5 w-5" />
+  1501→            </button>
+  1502→          </div>
+  1503→        </div>
+  1504→      )}
+  1505→
+  1506→      {/* ============ Confirm status dialog (3 decisions) ============ */}
+  1507→      <ConfirmDialog
+  1508→        open={confirmAction !== null}
+  1509→        onClose={() => {
+  1510→          setConfirmAction(null);
+  1511→          setConfirmTarget(null);
+  1512→        }}
+  1513→        onConfirm={() => {
+  1514→          const target = confirmTarget ?? viewing;
+  1515→          if (confirmAction && target) runStatusChange(target, confirmAction);
+  1516→        }}
+  1517→        title={
+  1518→          confirmAction === "CONFIRMED"
+  1519→            ? t.proofs.confirmTitle
+  1520→            : confirmAction === "REJECTED"
+  1521→              ? t.proofs.rejectTitle
+  1522→              : t.proofs.cancelTitle
+  1523→        }
+  1524→        description={
+  1525→          confirmAction === "CONFIRMED"
+  1526→            ? t.proofs.confirmDesc
+  1527→            : confirmAction === "REJECTED"
+  1528→              ? t.proofs.rejectDesc
+  1529→              : t.proofs.cancelDesc
+  1530→        }
+  1531→        confirmLabel={t.common.confirm}
+  1532→        cancelLabel={t.common.cancel}
+  1533→        variant={confirmAction === "REJECTED" ? "danger" : "default"}
+  1534→        loading={confirming}
+  1535→      />
+  1536→
+  1537→      {/* ============ Delete dialog ============ */}
+  1538→      <ConfirmDialog
+  1539→        open={!!deleteTarget}
+  1540→        onClose={() => setDeleteTarget(null)}
+  1541→        onConfirm={runDelete}
+  1542→        title={t.proofs.deleteTitle}
+  1543→        description={t.proofs.deleteDesc}
+  1544→        confirmLabel={t.common.delete}
+  1545→        cancelLabel={t.common.cancel}
+  1546→        variant="danger"
+  1547→        loading={deleting}
+  1548→      />
+  1549→    </div>
+  1550→  );
+  1551→}
+  1552→

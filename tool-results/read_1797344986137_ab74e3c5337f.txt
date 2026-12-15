@@ -1,0 +1,652 @@
+    60→// ============================================================
+    61→
+    62→interface DonationAccount {
+    63→  id: string;
+    64→  type: "BANK" | "WALLET" | "ONLINE";
+    65→  bankName: string | null;
+    66→  bankNameEn: string | null;
+    67→  walletName: string | null;
+    68→  walletNameEn: string | null;
+    69→  accountName: string;
+    70→  accountNameEn: string | null;
+    71→  accountNumber: string | null;
+    72→  iban: string | null;
+    73→  phoneNumber: string | null;
+    74→  onlineProvider: string | null;
+    75→  onlineUrl: string | null;
+    76→  iconColor: string | null;
+    77→  logo: string | null;
+    78→}
+    79→
+    80→// Source-file cap (BEFORE compression). Real phone photos run
+    81→// 3-8MB; anything above 15MB is rejected outright. Everything
+    82→// below is compressed in the browser before upload (see
+    83→// compressProofImage) so the actual network payload is bounded
+    84→// at ~600KB no matter what the donor picks.
+    85→const MAX_PROOF_IMAGE_BYTES = 15 * 1024 * 1024;
+    86→// Mirrors the server pipeline exactly: the API re-encodes every
+    87→// proof image via sharp to width<=1600 JPEG q80 — so compressing
+    88→// to the same geometry client-side loses NOTHING in the final
+    89→// stored image while shrinking the upload 8-12x.
+    90→const PROOF_IMAGE_MAX_WIDTH = 1600;
+    91→// Adaptive ladder: start at 0.85; if the result still exceeds the
+    92→// payload budget, step the quality down, then finally downscale.
+    93→// Guarantees a bounded upload even for worst-case (incompressible)
+    94→// images — the #1 defense against slow-network submission freezes.
+    95→const PROOF_IMAGE_QUALITY_LADDER = [0.85, 0.7, 0.55];
+    96→const PROOF_IMAGE_TARGET_BYTES = 600 * 1024; // binary budget
+    97→// Submit timeout, payload-aware: never abort an upload that is
+    98→// merely SLOW — only one that is truly stalled. Floor bandwidth
+    99→// of 12.5KB/s covers 2G-era uplinks; 30s floor, 120s hard cap.
+   100→const SUBMIT_TIMEOUT_FLOOR_MS = 30_000;
+   101→const SUBMIT_TIMEOUT_CAP_MS = 120_000;
+   102→const SUBMIT_TIMEOUT_MIN_BPS = 12_500;
+   103→// Compression ceiling — never let the donor wait more than 10s on
+   104→// the in-browser re-encode. If the canvas pipeline can't finish in
+   105→// time (pathological image, very high resolution, CMYK JPEG), we
+   106→// abort the compression and upload the RAW file — the server still
+   107→// validates caps and re-encodes via sharp, so the stored image is
+   108→// bounded and the donor is never trapped in a frozen spinner.
+   109→const COMPRESSION_TIMEOUT_MS = 10_000;
+   110→
+   111→/** Either an ImageBitmap (preferred — async, off-main-thread
+   112→ *  decode on most modern browsers) or an HTMLImageElement (the
+   113→ *  fallback for older Safari and any browser where the bitmap
+   114→ *  decode rejects on exotic codecs). Both expose width/height
+   115→ *  and are accepted by ctx.drawImage. */
+   116→type DrawableImageSource = ImageBitmap | HTMLImageElement;
+   117→
+   118→/** Yield to the UI thread so the browser can paint the spinner
+   119→ *  and respond to user input between heavy canvas iterations. */
+   120→const yieldToUI = (): Promise<void> =>
+   121→  new Promise((resolve) => setTimeout(resolve, 0));
+   122→
+   123→/** Read a File as a base64 data URL — the raw fallback when the
+   124→ *  in-browser compression fails or times out. The server still
+   125→ *  validates size + magic bytes and re-encodes via sharp. */
+   126→function readRawDataUrl(file: File): Promise<string> {
+   127→  return new Promise((resolve, reject) => {
+   128→    const reader = new FileReader();
+   129→    reader.onload = () => resolve(String(reader.result || ""));
+   130→    reader.onerror = () => reject(new Error("read-failed"));
+   131→    reader.readAsDataURL(file);
+   132→  });
+   133→}
+   134→
+   135→/**
+   136→ * Compress a donor-picked image IN THE BROWSER before upload.
+   137→ *
+   138→ * WHY (root-cause fix for the reported "page freezes and refuses
+   139→ * to send"): a 3.5MB phone photo becomes a 4.7MB base64 JSON body —
+   140→ * on a typical mobile uplink (~200kbps) that upload needs ~3
+   141→ * minutes while the submit timeout was 30s, so the submission can
+   142→ * NEVER complete: the donor sees an endless spinner (the dialog
+   143→ * also locks page scroll → "the page froze") followed by a timeout
+   144→ * failure ("refuses to send"), and retries then trip the 3/min
+   145→ * rate limit. Compressing first — exactly like WhatsApp / banking
+   146→ * apps — turns the payload into a few hundred KB, which finishes
+   147→ * in seconds even on slow 3G.
+   148→ *
+   149→ * Geometry mirrors the SERVER pipeline (width capped at 1600,
+   150→ * re-encoded to JPEG): the stored image is byte-for-byte the same
+   151→ * quality as before, so this is purely a transport optimization.
+   152→ * An adaptive quality ladder keeps even pathological images inside
+   153→ * the payload budget.
+   154→ *
+   155→ * DECODE (v15 — freeze fix): uses createImageBitmap (async, off-
+   156→ * main-thread on most browsers) for the fastest decode path, and
+   157→ * falls back to <Image> + object URL for older Safari. A yield
+   158→ * between ladder iterations lets the browser paint the visible
+   159→ * "compressing…" spinner and stay responsive on slow phones — no
+   160→ * more multi-second dead freeze during canvas work.
+   161→ *
+   162→ * Failure-safe: if the browser can't decode/canvas the file (very
+   163→ * old device, CMYK JPEG, exotic codec), we fall back to the
+   164→ * original raw data-URL — the donor is never blocked, and the
+   165→ * server still validates caps. The caller also wraps the whole
+   166→ * pipeline in a 10s Promise.race timeout so a pathological image
+   167→ * can never trap the donor in a frozen spinner (see COMPRESSION_
+   168→ * TIMEOUT_MS above).
+   169→ */
+   170→async function compressProofImage(file: File): Promise<string> {
+   171→  // Decode the picked image. Prefer createImageBitmap (async,
+   172→  // off-main-thread decode on most modern browsers, no <Image>
+   173→  // URL hop). Fall back to <Image> + object URL for older Safari
+   174→  // and any browser where the bitmap decode rejects (CMYK JPEG,
+   175→  // exotic codecs).
+   176→  let source: DrawableImageSource | null = null;
+   177→  let bitmap: ImageBitmap | null = null;
+   178→  let objectUrl: string | null = null;
+   179→
+   180→  if (typeof createImageBitmap === "function") {
+   181→    try {
+   182→      bitmap = await createImageBitmap(file);
+   183→      source = bitmap;
+   184→    } catch {
+   185→      // Fall through to the <Image> path below.
+   186→      bitmap = null;
+   187→    }
+   188→  }
+   189→  if (!source) {
+   190→    objectUrl = URL.createObjectURL(file);
+   191→    try {
+   192→      source = await new Promise<HTMLImageElement>((resolve, reject) => {
+   193→        const el = new window.Image();
+   194→        el.onload = () => resolve(el);
+   195→        el.onerror = () => reject(new Error("decode-failed"));
+   196→        el.src = objectUrl as string;
+   197→      });
+   198→    } catch {
+   199→      // Both decode paths failed — fall through to the raw read
+   200→      // at the end. Never block the donor.
+   201→      source = null;
+   202→    }
+   203→  }
+   204→
+   205→  let best: string | null = null;
+   206→  if (source) {
+   207→    // Local non-null binding so TypeScript narrows the union
+   208→    // through the closures in the draw() helper below.
+   209→    const src = source;
+   210→    const naturalW =
+   211→      ("naturalWidth" in src ? src.naturalWidth : src.width) || 1;
+   212→    const naturalH =
+   213→      ("naturalHeight" in src ? src.naturalHeight : src.height) || 1;
+   214→
+   215→    const draw = (width: number, quality: number): string | null => {
+   216→      // Same rule as the server's sharp resize: cap WIDTH, never
+   217→      // enlarge.
+   218→      const scale = Math.min(1, width / naturalW);
+   219→      const w = Math.max(1, Math.round(naturalW * scale));
+   220→      const h = Math.max(1, Math.round(naturalH * scale));
+   221→
+   222→      const canvas = document.createElement("canvas");
+   223→      canvas.width = w;
+   224→      canvas.height = h;
+   225→      const ctx = canvas.getContext("2d");
+   226→      if (!ctx) return null;
+   227→      // Flatten alpha onto white — JPEG has no transparency, and
+   228→      // receipts/transfer screenshots are white-background anyway.
+   229→      ctx.fillStyle = "#ffffff";
+   230→      ctx.fillRect(0, 0, w, h);
+   231→      // Modern browsers apply EXIF orientation when drawing (the
+   232→      // server's sharp .rotate() handles it too — consistent).
+   233→      ctx.drawImage(src, 0, 0, w, h);
+   234→      return canvas.toDataURL("image/jpeg", quality);
+   235→    };
+   236→
+   237→    try {
+   238→      // Adaptive ladder: quality steps first, then a final
+   239→      // downscale. A yield between iterations lets the browser
+   240→      // paint the "compressing…" spinner and respond to user
+   241→      // input — never a 2-3s dead freeze on a phone photo.
+   242→      for (const quality of PROOF_IMAGE_QUALITY_LADDER) {
+   243→        const out = draw(PROOF_IMAGE_MAX_WIDTH, quality);
+   244→        if (!out) break;
+   245→        best = out;
+   246→        if (dataUrlBytes(out) <= PROOF_IMAGE_TARGET_BYTES) break;
+   247→        await yieldToUI();
+   248→      }
+   249→      if (best && dataUrlBytes(best) > PROOF_IMAGE_TARGET_BYTES) {
+   250→        // Still over budget (pathological noise-like image): final
+   251→        // downscale to 1200px + lowest quality tier. Yield once
+   252→        // more so the user sees the spinner stay alive.
+   253→        await yieldToUI();
+   254→        const downscaled = draw(
+   255→          1200,
+   256→          PROOF_IMAGE_QUALITY_LADDER[PROOF_IMAGE_QUALITY_LADDER.length - 1]
+   257→        );
+   258→        if (downscaled && dataUrlBytes(downscaled) < dataUrlBytes(best)) {
+   259→          best = downscaled;
+   260→        }
+   261→      }
+   262→    } catch {
+   263→      // Decode/canvas threw mid-flight — fall through to the raw
+   264→      // read below. Never block the donor.
+   265→      best = null;
+   266→    }
+   267→  }
+   268→
+   269→  // Release decode resources ASAP — ImageBitmap holds a substantial
+   270→  // GPU/memory footprint on a phone until close().
+   271→  if (bitmap && typeof bitmap.close === "function") {
+   272→    try {
+   273→      bitmap.close();
+   274→    } catch {
+   275→      /* ignore — already closed */
+   276→    }
+   277→  }
+   278→  if (objectUrl) URL.revokeObjectURL(objectUrl);
+   279→
+   280→  // Keep whichever is smaller (tiny sources may not compress).
+   281→  const rawEstimate = Math.ceil((file.size * 4) / 3); // base64 size
+   282→  if (best && best.length > 0 && best.length < rawEstimate) {
+   283→    return best;
+   284→  }
+   285→
+   286→  // Fallback: original bytes as a data-URL (pre-compression path).
+   287→  return readRawDataUrl(file);
+   288→}
+   289→
+   290→/** Approximate decoded binary size of a data-URL string. */
+   291→function dataUrlBytes(dataUrl: string): number {
+   292→  const comma = dataUrl.indexOf(",");
+   293→  if (comma < 0) return 0;
+   294→  const b64 = dataUrl.length - comma - 1;
+   295→  // base64 → bytes, accounting for padding.
+   296→  return Math.floor((b64 * 3) / 4);
+   297→}
+   298→
+   299→export function DonatePage() {
+   300→  const { t, locale } = useLanguage();
+   301→  const isAr = locale === "ar";
+   302→  const sec = useSiteSection("donate");
+   303→  const [accounts, setAccounts] = useState<DonationAccount[]>([]);
+   304→  const [loading, setLoading] = useState(true);
+   305→  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+   306→  const [proofOpen, setProofOpen] = useState(false);
+   307→
+   308→  const d = {
+   309→    ...t.donate,
+   310→    ...(sec
+   311→      ? {
+   312→          title: sec.fields.title || t.donate.title,
+   313→          tag: sec.fields.tag || t.donate.tag,
+   314→          heading: sec.fields.heading || t.donate.heading,
+   315→          description: sec.fields.description || t.donate.description,
+   316→          transparency: sec.fields.transparency || t.donate.transparency,
+   317→          waysTag: sec.fields.waysTag || t.donate.waysTag,
+   318→          waysTitle: sec.fields.waysTitle || t.donate.waysTitle,
+   319→          waysSubtitle: sec.fields.waysSubtitle || t.donate.waysSubtitle,
+   320→          foodSecurity: {
+   321→            title: sec.fields.foodSecurityTitle || t.donate.foodSecurity.title,
+   322→            desc: sec.fields.foodSecurityDesc || t.donate.foodSecurity.desc,
+   323→          },
+   324→          economicEmpowerment: {
+   325→            title:
+   326→              sec.fields.economicEmpowermentTitle ||
+   327→              t.donate.economicEmpowerment.title,
+   328→            desc:
+   329→              sec.fields.economicEmpowermentDesc ||
+   330→              t.donate.economicEmpowerment.desc,
+   331→          },
+   332→          emergencyResponse: {
+   333→            title:
+   334→              sec.fields.emergencyResponseTitle ||
+   335→              t.donate.emergencyResponse.title,
+   336→            desc:
+   337→              sec.fields.emergencyResponseDesc ||
+   338→              t.donate.emergencyResponse.desc,
+   339→          },
+   340→        }
+   341→      : {}),
+   342→  };
+   343→  const p = t.donate.proof;
+   344→
+   345→  // Fetch the live donation accounts on mount
+   346→  useEffect(() => {
+   347→    let active = true;
+   348→    fetch("/api/donations", { cache: "no-store" })
+   349→      .then((r) => r.json())
+   350→      .then((data: { items?: DonationAccount[] }) => {
+   351→        if (!active) return;
+   352→        if (data.items && data.items.length > 0) {
+   353→          setAccounts(data.items);
+   354→        }
+   355→      })
+   356→      .catch(() => {
+   357→        /* keep empty — the empty-state shows below */
+   358→      })
+   359→      .finally(() => {
+   360→        if (active) setLoading(false);
+   361→      });
+   362→    return () => {
+   363→      active = false;
+   364→    };
+   365→  }, []);
+   366→
+   367→  const bankAccounts = accounts.filter((a) => a.type === "BANK");
+   368→  const walletAccounts = accounts.filter((a) => a.type === "WALLET");
+   369→  const onlineAccounts = accounts.filter((a) => a.type === "ONLINE");
+   370→
+   371→  const handleCopy = async (text: string, key: string) => {
+   372→    const cleanText = text.replace(/\s+/g, "");
+   373→    try {
+   374→      if (navigator.clipboard && window.isSecureContext) {
+   375→        await navigator.clipboard.writeText(cleanText);
+   376→      } else {
+   377→        const textArea = document.createElement("textarea");
+   378→        textArea.value = cleanText;
+   379→        textArea.style.position = "fixed";
+   380→        textArea.style.opacity = "0";
+   381→        document.body.appendChild(textArea);
+   382→        textArea.focus();
+   383→        textArea.select();
+   384→        document.execCommand("copy");
+   385→        document.body.removeChild(textArea);
+   386→      }
+   387→      setCopiedKey(key);
+   388→      toast.success(t.common.copied);
+   389→      window.setTimeout(() => setCopiedKey(null), 2000);
+   390→    } catch {
+   391→      toast.error(t.common.copyFailed);
+   392→    }
+   393→  };
+   394→
+   395→  const BackIcon = isAr ? ArrowRight : ArrowLeft;
+   396→  const ChevronIcon = isAr ? ChevronLeft : ChevronRight;
+   397→
+   398→  return (
+   399→    <>
+   400→      <Navbar />
+   401→      <MobileMenu />
+   402→
+   403→      <div className="min-h-screen flex flex-col pt-16 md:pt-20">
+   404→        <main className="flex-1">
+   405→          {/* ============================================================
+   406→              HERO — compact gradient header (consistent with the
+   407→              gallery / blog pages)
+   408→              ============================================================ */}
+   409→          <section className="relative overflow-hidden">
+   410→            <div
+   411→              className="absolute inset-0"
+   412→              style={{
+   413→                background:
+   414→                  "linear-gradient(135deg, #0A2A24 0%, #0F3D34 50%, #155448 100%)",
+   415→              }}
+   416→            />
+   417→            <div className="absolute inset-0 pattern-grid-dark opacity-30 pointer-events-none" />
+   418→            <div className="absolute -top-20 -right-20 w-96 h-96 bg-gold-400 rounded-full shape-blob opacity-20 pointer-events-none" />
+   419→            <div className="absolute -bottom-20 -left-20 w-80 h-80 bg-brand-400 rounded-full shape-blob opacity-25 pointer-events-none" />
+   420→
+   421→            <div className="relative max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12 md:py-16">
+   422→              {/* Breadcrumb */}
+   423→              <nav
+   424→                aria-label="breadcrumb"
+   425→                className="flex items-center gap-2 text-xs md:text-sm text-white/80 mb-6 flex-wrap"
+   426→              >
+   427→                <Link
+   428→                  href="/"
+   429→                  className="hover:text-gold-300 transition inline-flex items-center gap-1.5"
+   430→                >
+   431→                  <BackIcon className="h-3.5 w-3.5" />
+   432→                  {t.common.backToHome}
+   433→                </Link>
+   434→                <ChevronIcon className="h-3.5 w-3.5 opacity-60" />
+   435→                <span className="text-gold-300 font-semibold">{d.title}</span>
+   436→              </nav>
+   437→
+   438→              <div className="flex items-center gap-4 mb-4">
+   439→                <div className="w-14 h-14 md:w-16 md:h-16 bg-gradient-to-br from-gold-400 to-gold-500 rounded-2xl flex items-center justify-center text-white shadow-glow flex-shrink-0">
+   440→                  <HandHeart className="h-7 w-7 md:h-8 md:w-8" />
+   441→                </div>
+   442→                <div>
+   443→                  <span className="inline-block text-xs font-bold text-gold-300 bg-gold-400/10 px-3 py-1 rounded-full mb-2">
+   444→                    {d.tag}
+   445→                  </span>
+   446→                  <h1 className="font-display font-bold text-3xl md:text-4xl lg:text-5xl text-white leading-tight">
+   447→                    {d.heading}
+   448→                  </h1>
+   449→                </div>
+   450→              </div>
+   451→              <p className="text-white/70 text-base md:text-lg leading-relaxed max-w-2xl">
+   452→                {d.description}
+   453→              </p>
+   454→            </div>
+   455→          </section>
+   456→
+   457→          {/* Impact cards */}
+   458→          <section className="py-12 md:py-16 bg-cream">
+   459→            <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8">
+   460→              <div className="grid md:grid-cols-3 gap-6">
+   461→                <ImpactCard
+   462→                  icon={<Utensils className="h-8 w-8" />}
+   463→                  iconBg="bg-brand-50 text-brand-500"
+   464→                  title={d.foodSecurity.title}
+   465→                  desc={d.foodSecurity.desc}
+   466→                />
+   467→                <ImpactCard
+   468→                  icon={<Briefcase className="h-8 w-8" />}
+   469→                  iconBg="bg-gold-100 text-gold-500"
+   470→                  title={d.economicEmpowerment.title}
+   471→                  desc={d.economicEmpowerment.desc}
+   472→                />
+   473→                <ImpactCard
+   474→                  icon={<Cross className="h-8 w-8" />}
+   475→                  iconBg="bg-coral-400/20 text-coral-500"
+   476→                  title={d.emergencyResponse.title}
+   477→                  desc={d.emergencyResponse.desc}
+   478→                />
+   479→              </div>
+   480→            </div>
+   481→          </section>
+   482→
+   483→          {/* Ways to donate */}
+   484→          <section className="py-12 md:py-16 relative overflow-hidden">
+   485→            <div className="absolute top-0 inset-inline-end-0 w-80 h-80 bg-brand-100 rounded-full shape-blob opacity-20 pointer-events-none" />
+   486→            <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 relative">
+   487→              <div className="text-center max-w-2xl mx-auto mb-12">
+   488→                <span className="section-tag">
+   489→                  <CreditCard className="h-4 w-4" /> {d.waysTag}
+   490→                </span>
+   491→                <h2 className="font-display font-bold text-3xl md:text-4xl text-ink mb-4">
+   492→                  {d.waysTitle}
+   493→                </h2>
+   494→                <p className="text-ink-soft">{d.waysSubtitle}</p>
+   495→              </div>
+   496→
+   497→              {loading ? (
+   498→                <MethodsSkeleton />
+   499→              ) : accounts.length === 0 ? (
+   500→                <MethodsEmpty />
+   501→              ) : (
+   502→                <PremiumMethodsCard
+   503→                  bankAccounts={bankAccounts}
+   504→                  walletAccounts={walletAccounts}
+   505→                  onlineAccounts={onlineAccounts}
+   506→                  copiedKey={copiedKey}
+   507→                  handleCopy={handleCopy}
+   508→                  isAr={isAr}
+   509→                />
+   510→              )}
+   511→            </div>
+   512→          </section>
+   513→
+   514→          {/* ============================================================
+   515→              DONATION PROOF — centered CTA (the requested feature)
+   516→              ============================================================ */}
+   517→          <section className="py-12 md:py-16 bg-gradient-to-b from-cream to-white">
+   518→            <div className="max-w-3xl mx-auto px-4 sm:px-6 lg:px-8 text-center">
+   519→              <span className="section-tag">
+   520→                <FileCheck2 className="h-4 w-4" /> {p.tag}
+   521→              </span>
+   522→              <h2 className="font-display font-bold text-2xl md:text-3xl text-ink mt-4 mb-3">
+   523→                {p.heading}
+   524→              </h2>
+   525→              <p className="text-ink-soft text-sm md:text-base leading-relaxed mb-8 max-w-xl mx-auto">
+   526→                {p.description}
+   527→              </p>
+   528→
+   529→              {/* THE centered button */}
+   530→              <div className="flex justify-center">
+   531→                <button
+   532→                  type="button"
+   533→                  onClick={() => setProofOpen(true)}
+   534→                  className="btn-gold !px-8 !py-4 !text-base inline-flex items-center gap-2.5 shadow-lg hover:shadow-xl transition-all hover:-translate-y-0.5"
+   535→                >
+   536→                  <BadgeCheck className="h-5 w-5" />
+   537→                  {p.button}
+   538→                </button>
+   539→              </div>
+   540→            </div>
+   541→          </section>
+   542→
+   543→          {/* ============================================================
+   544→              PREMIUM TRACK BAR (round 22) — positioned BELOW the
+   545→              donation proof CTA. The user explicitly requested "اجعل
+   546→              تتبع الحالة تحت إرسال إثبات التبرع بطريقة احترافية"
+   547→              (make the status tracking BELOW the donation proof
+   548→              submission, professionally). A returning donor who
+   549→              already has a tracking code naturally scrolls past the
+   550→              proof submission CTA to find the tracker — this is the
+   551→              logical reading order: learn how to donate → submit a
+   552→              proof → track its status. A subtle gradient hair-line
+   553→              divider precedes the card so it reads as its own
+   554→              premium section.
+   555→              ============================================================ */}
+   556→          <div className="max-w-3xl mx-auto px-4 sm:px-6 lg:px-8">
+   557→            <div
+   558→              aria-hidden
+   559→              className="h-px bg-gradient-to-r from-transparent via-gold-200/70 to-transparent my-2"
+   560→            />
+   561→          </div>
+   562→          <TrackBar />
+   563→
+   564→          {/* Transparency note */}
+   565→          <section className="pb-12 md:pb-16">
+   566→            <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8">
+   567→              <div className="text-center bg-brand-50 rounded-2xl p-6 md:p-8">
+   568→                <p className="text-ink-soft text-sm md:text-base flex items-center justify-center gap-2">
+   569→                  <ShieldCheck className="h-5 w-5 text-brand-500 flex-shrink-0" />
+   570→                  {d.transparency}
+   571→                </p>
+   572→              </div>
+   573→            </div>
+   574→          </section>
+   575→        </main>
+   576→
+   577→        <Footer />
+   578→      </div>
+   579→
+   580→      <BackToTop />
+   581→
+   582→      {/* Proof submission modal */}
+   583→      {proofOpen && (
+   584→        <ProofDialog
+   585→          accounts={accounts}
+   586→          isAr={isAr}
+   587→          onClose={() => setProofOpen(false)}
+   588→        />
+   589→      )}
+   590→    </>
+   591→  );
+   592→}
+   593→
+   594→// ============================================================
+   595→// PremiumMethodsCard — Task 26 / Job A
+   596→// ------------------------------------------------------------
+   597→// Unified premium card housing ALL donation methods behind a
+   598→// tabbed interface (Banks / Wallets / Online). Replaces the old
+   599→// two-column layout (banks-left, wallets+online-right) with a
+   600→// single cohesive surface — donors navigate between methods
+   601→// without losing context.
+   602→//
+   603→// Design tokens:
+   604→//   • Brand-emerald (banks) / gold (wallets) / coral (online) —
+   605→//     each tab carries its own accent but the card chrome stays
+   606→//     consistent (white surface, soft border, premium shadow).
+   607→//   • Per-tab icons (Landmark / Wallet / Globe) tinted by the
+   608→//     accent; the active tab chip + an underline rail share the
+   609→//     same accent so the eye instantly knows which surface it's
+   610→//     on.
+   611→//   • Each tab carries a small counter (e.g. "بنوك · 3") so the
+   612→//     donor knows up-front how many options live behind the tab.
+   613→//
+   614→// Accessibility (WAI-ARIA tabs):
+   615→//   • role="tablist" / role="tab" / aria-selected / aria-controls
+   616→//   • Keyboard: ArrowLeft / ArrowRight moves focus between tabs,
+   617→//     Home / End jumps to first / last, Tab leaves the widget
+   618→//     onto the panel content (the active panel is in the tab
+   619→//     order via tabIndex=0 + role="tabpanel").
+   620→//   • RTL-aware: ArrowLeft/right are flipped visually but the
+   621→//     key handler stays symmetric — Left always means "visual
+   622→//     left" so a single handler covers both locales.
+   623→// ============================================================
+   624→type MethodTab = "banks" | "wallets" | "online";
+   625→
+   626→interface MethodTabMeta {
+   627→  key: MethodTab;
+   628→  label: string;
+   629→  count: number;
+   630→  Icon: LucideIcon;
+   631→  activeBg: string;
+   632→  activeBorder: string;
+   633→  railBg: string;
+   634→}
+   635→
+   636→function PremiumMethodsCard({
+   637→  bankAccounts,
+   638→  walletAccounts,
+   639→  onlineAccounts,
+   640→  copiedKey,
+   641→  handleCopy,
+   642→  isAr,
+   643→}: {
+   644→  bankAccounts: DonationAccount[];
+   645→  walletAccounts: DonationAccount[];
+   646→  onlineAccounts: DonationAccount[];
+   647→  copiedKey: string | null;
+   648→  handleCopy: (text: string, key: string) => void;
+   649→  isAr: boolean;
+   650→}) {
+   651→  // Pull the dictionary directly from the language context so the
+   652→  // component re-renders cleanly on locale switch (the merge in the
+   653→  // parent DonatePage widens some keys to `string`, which would
+   654→  // break the literal-type-safe param type — so we sidestep the
+   655→  // merge entirely here and read the raw dictionary instead).
+   656→  const { t } = useLanguage();
+   657→  const d = t.donate;
+   658→  // Default tab — Banks if present, else Wallets, else Online
+   659→  // (spec). The default is computed ONCE from the initial data
+   660→  // (we don't recompute when accounts change because the donor
+   661→  // has already started interacting; the data is fetched once on
+   662→  // mount, so this is fine).
+   663→  const [activeTab, setActiveTab] = useState<MethodTab>(
+   664→    bankAccounts.length > 0
+   665→      ? "banks"
+   666→      : walletAccounts.length > 0
+   667→        ? "wallets"
+   668→        : "online"
+   669→  );
+   670→
+   671→  const tabs: MethodTabMeta[] = (
+   672→    [
+   673→      {
+   674→        key: "banks" as const,
+   675→        label: d.methodsTabBanks,
+   676→        count: bankAccounts.length,
+   677→        Icon: Landmark,
+   678→        activeBg: "bg-gradient-to-br from-brand-500 to-brand-700 text-white",
+   679→        activeBorder: "border-brand-500",
+   680→        railBg: "bg-brand-500",
+   681→      },
+   682→      {
+   683→        key: "wallets" as const,
+   684→        label: d.methodsTabWallets,
+   685→        count: walletAccounts.length,
+   686→        Icon: Wallet,
+   687→        activeBg: "bg-gradient-to-br from-gold-400 to-gold-500 text-white",
+   688→        activeBorder: "border-gold-500",
+   689→        railBg: "bg-gold-500",
+   690→      },
+   691→      {
+   692→        key: "online" as const,
+   693→        label: d.methodsTabOnline,
+   694→        count: onlineAccounts.length,
+   695→        Icon: Globe,
+   696→        activeBg: "bg-gradient-to-br from-coral-400 to-coral-500 text-white",
+   697→        activeBorder: "border-coral-500",
+   698→        railBg: "bg-coral-500",
+   699→      },
+   700→    ] satisfies MethodTabMeta[]
+   701→  ).filter((tab) => tab.count > 0);
+   702→
+   703→  const tablistRef = useRef<HTMLDivElement>(null);
+   704→
+   705→  // Keyboard navigation for the tablist (WAI-ARIA pattern):
+   706→  // Arrow keys move focus between adjacent tabs, Home/End jump to
+   707→  // the first/last tab. We focus the tab button directly so a
+   708→  // single Tab keystroke then enters the panel below.
+   709→  const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+
+[showing lines 60-709 of 2484; use offset=710 with limit to continue reading]

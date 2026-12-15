@@ -1,0 +1,855 @@
+     1→"use client";
+     2→
+     3→import { useEffect, useReducer, useState, useCallback } from "react";
+     4→import { useParams } from "next/navigation";
+     5→import Link from "next/link";
+     6→import {
+     7→  Newspaper,
+     8→  Calendar,
+     9→  Eye,
+    10→  ArrowRight,
+    11→  ArrowLeft,
+    12→  ArrowUp,
+    13→  Clock,
+    14→  Tag,
+    15→  RefreshCw,
+    16→  Facebook,
+    17→  Twitter,
+    18→  Link2,
+    19→  Check,
+    20→  MessageCircle,
+    21→  Send,
+    22→} from "lucide-react";
+    23→import { useLanguage } from "@/components/providers/language-provider";
+    24→import { Navbar } from "@/components/site/navbar";
+    25→import { MobileMenu } from "@/components/site/mobile-menu";
+    26→import { BlogCover } from "@/components/site/blog-cover";
+    27→import { Footer } from "@/components/site/footer";
+    28→import { BackToTop } from "@/components/site/back-to-top";
+    29→import { toast } from "sonner";
+    30→
+    31→// ============================================================
+    32→// Public Blog — single article page (Premium v2 — round 17)
+    33→// ------------------------------------------------------------
+    34→// The new premium article experience:
+    35→//   • Reading progress bar pinned to the top of the viewport
+    36→//   • Full-bleed hero with the cover image + gradient overlay
+    37→//   • Floating social-share rail (desktop only)
+    38→//   • Premium author card + meta row (date / read time / views)
+    39→//   • Refined "Read next" related grid (3-column with hover lift)
+    40→//   • Back-to-top chip in the article footer
+    41→// All bilingual, fully responsive, accessible, with subtle motion.
+    42→// ============================================================
+    43→
+    44→interface BlogAuthor {
+    45→  id: string;
+    46→  nameAr: string;
+    47→  nameEn: string;
+    48→  photo: string | null;
+    49→  gender: string;
+    50→  title?: string;
+    51→}
+    52→
+    53→interface BlogPostFull {
+    54→  id: string;
+    55→  titleAr: string;
+    56→  titleEn: string;
+    57→  excerptAr: string | null;
+    58→  excerptEn: string | null;
+    59→  contentAr: string;
+    60→  contentEn: string;
+    61→  coverImage: string | null;
+    62→  tags: string | null;
+    63→  slug: string;
+    64→  views: number;
+    65→  publishedAt: string | null;
+    66→  createdAt: string;
+    67→  author: BlogAuthor | null;
+    68→}
+    69→
+    70→interface RelatedPost {
+    71→  id: string;
+    72→  titleAr: string;
+    73→  titleEn: string;
+    74→  excerptAr: string | null;
+    75→  excerptEn: string | null;
+    76→  coverImage: string | null;
+    77→  slug: string;
+    78→  publishedAt: string | null;
+    79→}
+    80→
+    81→interface BlogPostResponse {
+    82→  item: BlogPostFull;
+    83→  related: RelatedPost[];
+    84→}
+    85→
+    86→function pickLocalized(
+    87→  ar: string | null | undefined,
+    88→  en: string | null | undefined,
+    89→  locale: "ar" | "en",
+    90→): string {
+    91→  if (locale === "ar") return ar || en || "";
+    92→  return en || ar || "";
+    93→}
+    94→
+    95→function formatDate(dateStr: string | null, locale: "ar" | "en"): string {
+    96→  if (!dateStr) return "";
+    97→  try {
+    98→    return new Date(dateStr).toLocaleDateString(
+    99→      locale === "ar" ? "ar-SD" : "en-US",
+   100→      { year: "numeric", month: "long", day: "numeric" },
+   101→    );
+   102→  } catch {
+   103→    return "";
+   104→  }
+   105→}
+   106→
+   107→function parseTags(tags: string | string[] | null | undefined): string[] {
+   108→  if (!tags) return [];
+   109→  if (Array.isArray(tags)) return tags.filter(Boolean);
+   110→  return tags
+   111→    .split(",")
+   112→    .map((t) => t.trim())
+   113→    .filter(Boolean);
+   114→}
+   115→
+   116→function estimateReadingTime(text: string): number {
+   117→  const words = text.trim().split(/\s+/).filter(Boolean).length;
+   118→  return Math.max(1, Math.ceil(words / 200));
+   119→}
+   120→
+   121→// ============================================================
+   122→// Reading progress hook — tracks the scroll position of the
+   123→// article body and returns a 0–100 progress value. The bar at
+   124→// the top of the viewport reflects how much of the article the
+   125→// reader has consumed. Pure client-side, no layout thrash.
+   126→// ============================================================
+   127→function useReadingProgress(): number {
+   128→  const [progress, setProgress] = useState(0);
+   129→  useEffect(() => {
+   130→    let raf = 0;
+   131→    const onScroll = () => {
+   132→      cancelAnimationFrame(raf);
+   133→      raf = requestAnimationFrame(() => {
+   134→        const doc = document.documentElement;
+   135→        const scrollTop = doc.scrollTop;
+   136→        const scrollHeight = doc.scrollHeight - doc.clientHeight;
+   137→        const pct = scrollHeight > 0 ? (scrollTop / scrollHeight) * 100 : 0;
+   138→        setProgress(Math.min(100, Math.max(0, pct)));
+   139→      });
+   140→    };
+   141→    window.addEventListener("scroll", onScroll, { passive: true });
+   142→    onScroll();
+   143→    return () => {
+   144→      window.removeEventListener("scroll", onScroll);
+   145→      cancelAnimationFrame(raf);
+   146→    };
+   147→  }, []);
+   148→  return progress;
+   149→}
+   150→
+   151→// ============================================================
+   152→// Fetch reducer — avoids set-state-in-effect (lint rule)
+   153→// ============================================================
+   154→
+   155→type FetchState = {
+   156→  data: BlogPostResponse | null;
+   157→  loading: boolean;
+   158→  error: string | null;
+   159→  notFound: boolean;
+   160→  tick: number;
+   161→};
+   162→type FetchAction =
+   163→  | { type: "start"; tick: number }
+   164→  | { type: "success"; data: BlogPostResponse }
+   165→  | { type: "error"; error: string }
+   166→  | { type: "notFound" };
+   167→
+   168→function fetchReducer(state: FetchState, action: FetchAction): FetchState {
+   169→  switch (action.type) {
+   170→    case "start":
+   171→      return {
+   172→        data: null,
+   173→        loading: true,
+   174→        error: null,
+   175→        notFound: false,
+   176→        tick: action.tick,
+   177→      };
+   178→    case "success":
+   179→      return {
+   180→        data: action.data,
+   181→        loading: false,
+   182→        error: null,
+   183→        notFound: false,
+   184→        tick: state.tick,
+   185→      };
+   186→    case "error":
+   187→      return {
+   188→        data: null,
+   189→        loading: false,
+   190→        error: action.error,
+   191→        notFound: false,
+   192→        tick: state.tick,
+   193→      };
+   194→    case "notFound":
+   195→      return {
+   196→        data: null,
+   197→        loading: false,
+   198→        error: null,
+   199→        notFound: true,
+   200→        tick: state.tick,
+   201→      };
+   202→  }
+   203→}
+   204→
+   205→// ============================================================
+   206→// Slug decoding — useParams() returns the RAW (percent-encoded)
+   207→// path segment in the App Router. If we pass it straight to
+   208→// encodeURIComponent() the value gets double-encoded
+   209→// (%D8%A3 → %25D8%25A3) and the API lookup 404s. Decode once
+   210→// (tolerating already-decoded values) before fetching.
+   211→// ============================================================
+   212→
+   213→function decodeSlug(raw: string): string {
+   214→  if (!raw) return raw;
+   215→  try {
+   216→    const decoded = decodeURIComponent(raw);
+   217→    return decoded;
+   218→  } catch {
+   219→    return raw;
+   220→  }
+   221→}
+   222→
+   223→export default function BlogPostPage() {
+   224→  const params = useParams<{ slug: string }>();
+   225→  const slug = params?.slug ? decodeSlug(params.slug) : undefined;
+   226→  const { t, locale, dir } = useLanguage();
+   227→  const isRtl = dir === "rtl";
+   228→  const BackIcon = isRtl ? ArrowRight : ArrowLeft;
+   229→  const readingProgress = useReadingProgress();
+   230→  const [linkCopied, setLinkCopied] = useState(false);
+   231→
+   232→  const [retryTick, setRetryTick] = useState(0);
+   233→  const [state, dispatch] = useReducer(fetchReducer, {
+   234→    data: null,
+   235→    loading: true,
+   236→    error: null,
+   237→    notFound: false,
+   238→    tick: 0,
+   239→  });
+   240→
+   241→  useEffect(() => {
+   242→    if (!slug) return;
+   243→    let active = true;
+   244→    dispatch({ type: "start", tick: retryTick });
+   245→    fetch(`/api/blog/${encodeURIComponent(slug)}`, {
+   246→      cache: "no-store",
+   247→      headers: { Accept: "application/json" },
+   248→    })
+   249→      .then(async (res) => {
+   250→        if (!active) return;
+   251→        if (res.status === 404) {
+   252→          dispatch({ type: "notFound" });
+   253→          return;
+   254→        }
+   255→        if (!res.ok) {
+   256→          const json = await res.json().catch(() => ({}));
+   257→          throw new Error(json.error || "Failed to load");
+   258→        }
+   259→        return res.json();
+   260→      })
+   261→      .then((json: BlogPostResponse | undefined) => {
+   262→        if (!active || !json) return;
+   263→        dispatch({ type: "success", data: json });
+   264→      })
+   265→      .catch((err: unknown) => {
+   266→        if (!active) return;
+   267→        const msg = err instanceof Error ? err.message : "Failed to load";
+   268→        dispatch({ type: "error", error: msg });
+   269→      });
+   270→    return () => {
+   271→      active = false;
+   272→    };
+   273→  }, [slug, retryTick]);
+   274→
+   275→  const { data, loading, error, notFound } = state;
+   276→  const post = data?.item;
+   277→  const related = data?.related || [];
+   278→  const title = post ? pickLocalized(post.titleAr, post.titleEn, locale) : "";
+   279→  const excerpt = post
+   280→    ? pickLocalized(post.excerptAr, post.excerptEn, locale)
+   281→    : "";
+   282→  const content = post
+   283→    ? pickLocalized(post.contentAr, post.contentEn, locale)
+   284→    : "";
+   285→  const authorName = t.blog.authorFallback;
+   286→  const dateStr = post?.publishedAt || post?.createdAt || "";
+   287→  const tags = post ? parseTags(post.tags) : [];
+   288→  const readingTime = post ? estimateReadingTime(content) : 0;
+   289→
+   290→  // ============================================================
+   291→  // Social-share helpers — opens the platform's share intent URL
+   292→  // in a new tab. Falls back to copying the article URL to the
+   293→  // clipboard (toast confirmation). No tracking, no popups.
+   294→  // ============================================================
+   295→  const shareUrl = typeof window !== "undefined" ? window.location.href : "";
+   296→  const shareText = title;
+   297→
+   298→  const openShare = useCallback(
+   299→    (platform: "facebook" | "twitter" | "whatsapp" | "telegram") => {
+   300→      const u = encodeURIComponent(shareUrl);
+   301→      const txt = encodeURIComponent(shareText);
+   302→      const map: Record<string, string> = {
+   303→        facebook: `https://www.facebook.com/sharer/sharer.php?u=${u}`,
+   304→        twitter: `https://twitter.com/intent/tweet?text=${txt}&url=${u}`,
+   305→        whatsapp: `https://wa.me/?text=${txt}%20${u}`,
+   306→        telegram: `https://t.me/share/url?url=${u}&text=${txt}`,
+   307→      };
+   308→      window.open(map[platform], "_blank", "noopener,noreferrer,width=600,height=560");
+   309→    },
+   310→    [shareUrl, shareText],
+   311→  );
+   312→
+   313→  const copyLink = useCallback(async () => {
+   314→    try {
+   315→      await navigator.clipboard.writeText(shareUrl);
+   316→      setLinkCopied(true);
+   317→      toast.success(t.blog.linkCopied);
+   318→      setTimeout(() => setLinkCopied(false), 2000);
+   319→    } catch {
+   320→      toast.error(locale === "ar" ? "تعذّر نسخ الرابط" : "Failed to copy link");
+   321→    }
+   322→  }, [shareUrl, t.blog.linkCopied, locale]);
+   323→
+   324→  return (
+   325→    <>
+   326→      <Navbar />
+   327→      <MobileMenu />
+   328→
+   329→      <div className="min-h-screen flex flex-col pt-16 md:pt-20">
+   330→        {/* ============================================================
+   331→            Reading progress bar — premium thin gradient strip pinned
+   332→            to the top of the viewport. Fills 0→100 as the reader
+   333→            scrolls through the article. Pure client-side scroll math.
+   334→            ============================================================ */}
+   335→        {!loading && !notFound && !error && post && (
+   336→          <div
+   337→            className="fixed top-16 md:top-20 inset-x-0 z-40 h-1 bg-transparent pointer-events-none"
+   338→            aria-hidden
+   339→          >
+   340→            <div
+   341→              className="h-full bg-gradient-to-r from-brand-500 via-brand-600 to-gold-400 transition-[width] duration-100 ease-out"
+   342→              style={{ width: `${readingProgress}%` }}
+   343→            />
+   344→          </div>
+   345→        )}
+   346→
+   347→        <main className="flex-1 relative overflow-hidden">
+   348→          {/* ============================================================
+   349→              HERO — premium full-bleed header with the cover image as
+   350→              the background, a brand-gradient overlay, and the title +
+   351→              excerpt + meta overlaid in white. The image is optional
+   352→              (a brand gradient hero renders when there is no cover).
+   353→              The hero is sticky-ish: the title scrolls with the page,
+   354→              but the visual height (h-[60vh] / md:h-[70vh]) gives the
+   355→              article a magazine-style opening.
+   356→              ============================================================ */}
+   357→          {!loading && !notFound && !error && post && (
+   358→            <header className="relative w-full h-[58vh] md:h-[68vh] min-h-[420px] overflow-hidden">
+   359→              {/* Cover image OR gradient fallback — the cover is the
+   360→                  article page's LCP element, so it renders through
+   361→                  next/image with `priority` (preload + eager fetch).
+   362→                  The relative header + fixed viewport height reserve
+   363→                  the full-bleed layout — no CLS. Remote cover URLs
+   364→                  fall back to a plain eager <img> inside BlogCover. */}
+   365→              {post.coverImage ? (
+   366→                <BlogCover
+   367→                  src={post.coverImage}
+   368→                  alt={title}
+   369→                  sizes="100vw"
+   370→                  priority
+   371→                  quality={78}
+   372→                  className="absolute inset-0 w-full h-full object-cover"
+   373→                />
+   374→              ) : (
+   375→                <div
+   376→                  className="absolute inset-0 w-full h-full"
+   377→                  style={{
+   378→                    background:
+   379→                      "linear-gradient(135deg, #0A2A24 0%, #1E6B5C 55%, #2D8B6E 100%)",
+   380→                  }}
+   381→                />
+   382→              )}
+   383→              {/* Premium gradient overlay — readable white text on
+   384→                  any image. Two stacked layers: a dark vignette + a
+   385→                  brand-tinted gradient that blends into the page
+   386→                  background. */}
+   387→              <div
+   388→                className="absolute inset-0"
+   389→                style={{
+   390→                  background:
+   391→                    "linear-gradient(180deg, rgba(10,42,36,0.35) 0%, rgba(10,42,36,0.55) 45%, rgba(10,42,36,0.92) 100%)",
+   392→                }}
+   393→              />
+   394→              {/* Tags pill row (top) — visible above the title */}
+   395→              {tags.length > 0 && (
+   396→                <div className="absolute top-6 inset-x-0 px-4 sm:px-6 lg:px-8 z-10">
+   397→                  <div className="max-w-3xl mx-auto flex items-center gap-2 flex-wrap">
+   398→                    {tags.map((tag, idx) => (
+   399→                      <span
+   400→                        key={idx}
+   401→                        className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-[11px] font-bold bg-white/10 backdrop-blur-md text-white border border-white/15"
+   402→                      >
+   403→                        <Tag className="h-3 w-3" />
+   404→                        {tag}
+   405→                      </span>
+   406→                    ))}
+   407→                  </div>
+   408→                </div>
+   409→              )}
+   410→              {/* Title + excerpt + meta */}
+   411→              <div className="absolute bottom-0 inset-x-0 px-4 sm:px-6 lg:px-8 pb-10 md:pb-14">
+   412→                <div className="max-w-3xl mx-auto">
+   413→                  <h1 className="font-display font-extrabold text-3xl md:text-4xl lg:text-5xl text-white leading-[1.18] mb-4 drop-shadow-lg">
+   414→                    {title}
+   415→                  </h1>
+   416→                  {excerpt && (
+   417→                    <p className="text-base md:text-lg text-white/85 leading-relaxed mb-5 max-w-2xl line-clamp-3">
+   418→                      {excerpt}
+   419→                    </p>
+   420→                  )}
+   421→                  <div className="flex items-center gap-4 flex-wrap text-white/90">
+   422→                    <div className="flex items-center gap-2">
+   423→                      <TeamAvatar />
+   424→                      <div>
+   425→                        <div className="text-sm font-bold text-white">
+   426→                          {authorName}
+   427→                        </div>
+   428→                        <div className="text-[11px] text-white/70">
+   429→                          baladalkheir.org
+   430→                        </div>
+   431→                      </div>
+   432→                    </div>
+   433→                    <span className="hidden sm:block w-px h-8 bg-white/20" />
+   434→                    <div className="flex items-center gap-4 text-xs font-semibold text-white/90 flex-wrap">
+   435→                      {dateStr && (
+   436→                        <span className="inline-flex items-center gap-1.5">
+   437→                          <Calendar className="h-3.5 w-3.5" />
+   438→                          {formatDate(dateStr, locale)}
+   439→                        </span>
+   440→                      )}
+   441→                      <span className="inline-flex items-center gap-1.5">
+   442→                        <Clock className="h-3.5 w-3.5" />
+   443→                        {readingTime} {t.blog.minRead}
+   444→                      </span>
+   445→                      <span className="inline-flex items-center gap-1.5">
+   446→                        <Eye className="h-3.5 w-3.5" />
+   447→                        {post.views.toLocaleString(
+   448→                          locale === "ar" ? "ar-SD" : "en-US",
+   449→                        )}{" "}
+   450→                        {t.blog.views}
+   451→                      </span>
+   452→                    </div>
+   453→                  </div>
+   454→                </div>
+   455→              </div>
+   456→            </header>
+   457→          )}
+   458→
+   459→          <div className="max-w-3xl mx-auto px-4 sm:px-6 lg:px-8 relative py-10 md:py-14">
+   460→            {/* Back link (above the article body) */}
+   461→            <Link
+   462→              href="/blog"
+   463→              className="inline-flex items-center gap-2 text-brand-600 hover:text-brand-700 transition font-semibold text-sm mb-8 group"
+   464→            >
+   465→              <BackIcon className="h-4 w-4 group-hover:-translate-x-0.5 rtl:group-hover:translate-x-0.5 transition" />
+   466→              {t.blog.backToBlog}
+   467→            </Link>
+   468→
+   469→            {loading ? (
+   470→              <ArticleSkeleton />
+   471→            ) : notFound ? (
+   472→              <div className="bg-white rounded-3xl shadow-premium border border-brand-50 p-12 text-center">
+   473→                <div className="w-20 h-20 rounded-3xl bg-coral-400/10 flex items-center justify-center mx-auto mb-5">
+   474→                  <Newspaper className="h-10 w-10 text-coral-500" />
+   475→                </div>
+   476→                <h1 className="font-display font-bold text-2xl text-ink mb-2">
+   477→                  {t.blog.notFoundTitle}
+   478→                </h1>
+   479→                <p className="text-sm text-ink-soft mb-6">{t.blog.notFoundDesc}</p>
+   480→                <Link href="/blog" className="btn-primary">
+   481→                  <BackIcon className="h-4 w-4" />
+   482→                  {t.blog.notFoundAction}
+   483→                </Link>
+   484→              </div>
+   485→            ) : error ? (
+   486→              <div className="bg-white rounded-3xl shadow-premium border border-brand-50 p-12 text-center">
+   487→                <p className="text-ink-soft mb-4">{t.blog.errorTitle}</p>
+   488→                <button
+   489→                  onClick={() => setRetryTick((v) => v + 1)}
+   490→                  className="btn-primary"
+   491→                >
+   492→                  <RefreshCw className="h-4 w-4" />
+   493→                  {t.blog.errorRetry}
+   494→                </button>
+   495→              </div>
+   496→            ) : post ? (
+   497→              <article>
+   498→                {/* Article JSON-LD — emitted only when the post is loaded
+   499→                    so Google can render rich results (headline, image,
+   500→                    datePublished, author). Rendered inline (client-side);
+   501→                    Google picks up JSON-LD anywhere in the HTML.
+   502→                    SECURITY (H4): post fields (headline, excerpt, author
+   503→                    names, coverImage) are admin/DB-controlled — escape
+   504→                    "<" so a crafted value can't break out of the script
+   505→                    element (</script> XSS). */}
+   506→                <script
+   507→                  type="application/ld+json"
+   508→                  dangerouslySetInnerHTML={{
+   509→                    __html: JSON.stringify({
+   510→                      "@context": "https://schema.org",
+   511→                      "@type": "Article",
+   512→                      headline: title,
+   513→                      description: excerpt || undefined,
+   514→                      image: post.coverImage ? [post.coverImage] : undefined,
+   515→                      datePublished: post.publishedAt || post.createdAt,
+   516→                      dateModified: post.createdAt,
+   517→                      author: {
+   518→                        "@type": "Organization",
+   519→                        name:
+   520→                          locale === "ar"
+   521→                            ? "فريق بلد الخير"
+   522→                            : "Balad Alkheir Team",
+   523→                      },
+   524→                      publisher: {
+   525→                        "@type": "Organization",
+   526→                        name: "بلد الخير / Balad Alkheir",
+   527→                        logo: {
+   528→                          "@type": "ImageObject",
+   529→                          url: `${
+   530→                            process.env.NEXT_PUBLIC_SITE_URL ||
+   531→                            "https://baladalkheir.org"
+   532→                          }/logo.jpeg`,
+   533→                        },
+   534→                      },
+   535→                      mainEntityOfPage: {
+   536→                        "@type": "WebPage",
+   537→                        "@id": `${
+   538→                          process.env.NEXT_PUBLIC_SITE_URL ||
+   539→                          "https://baladalkheir.org"
+   540→                        }/blog/${encodeURIComponent(post.slug)}`,
+   541→                      },
+   542→                    }).replace(/</g, "\\u003c"),
+   543→                  }}
+   544→                />
+   545→
+   546→                {/* ============================================================
+   547→                    Article body — premium readable typography. The
+   548→                    container is narrower than the hero (max-w-3xl vs
+   549→                    full-bleed) so the line length stays at 60-75 chars
+   550→                    (the gold standard for reading comfort). The first
+   551→                    paragraph gets a drop-cap-style larger first letter
+   552→                    via the prose CSS (the prose-lg + lead styles are
+   553→                    defined in globals.css).
+   554→                    ============================================================ */}
+   555→                <div
+   556→                  className="prose prose-lg max-w-none text-ink leading-[1.85] whitespace-pre-line text-base md:text-[17px]"
+   557→                  dir={isRtl ? "rtl" : "ltr"}
+   558→                >
+   559→                  {content}
+   560→                </div>
+   561→
+   562→                {/* ============================================================
+   563→                    Premium share rail — appears after the article body.
+   564→                    On desktop, a vertical floating version is sticky on
+   565→                    the side; on mobile, this horizontal block is the
+   566→                    primary share affordance. Both use the same handlers.
+   567→                    ============================================================ */}
+   568→                <div className="mt-12 pt-6 border-t border-brand-100">
+   569→                  <div className="flex items-center justify-between gap-4 flex-wrap">
+   570→                    <div className="flex items-center gap-2 text-sm font-bold text-ink-soft">
+   571→                      <span className="inline-block w-1.5 h-5 rounded-full bg-gradient-to-b from-brand-500 to-gold-400" />
+   572→                      {t.blog.shareArticle}
+   573→                    </div>
+   574→                    <div className="flex items-center gap-2">
+   575→                      <ShareButton
+   576→                        onClick={() => openShare("facebook")}
+   577→                        label={t.blog.facebook}
+   578→                        bg="bg-[#1877F2] hover:bg-[#0E5FC0]"
+   579→                        icon={<Facebook className="h-4 w-4" />}
+   580→                      />
+   581→                      <ShareButton
+   582→                        onClick={() => openShare("twitter")}
+   583→                        label={t.blog.twitter}
+   584→                        bg="bg-ink hover:bg-ink/90"
+   585→                        icon={<Twitter className="h-4 w-4" />}
+   586→                      />
+   587→                      <ShareButton
+   588→                        onClick={() => openShare("whatsapp")}
+   589→                        label={t.blog.whatsapp}
+   590→                        bg="bg-[#25D366] hover:bg-[#1FB855]"
+   591→                        icon={<MessageCircle className="h-4 w-4" />}
+   592→                      />
+   593→                      <ShareButton
+   594→                        onClick={() => openShare("telegram")}
+   595→                        label={t.blog.telegram}
+   596→                        bg="bg-[#0088CC] hover:bg-[#0073AA]"
+   597→                        icon={<Send className="h-4 w-4" />}
+   598→                      />
+   599→                      <ShareButton
+   600→                        onClick={copyLink}
+   601→                        label={t.blog.copyLink}
+   602→                        bg="bg-brand-500 hover:bg-brand-600"
+   603→                        icon={
+   604→                          linkCopied ? (
+   605→                            <Check className="h-4 w-4" />
+   606→                          ) : (
+   607→                            <Link2 className="h-4 w-4" />
+   608→                          )
+   609→                        }
+   610→                      />
+   611→                    </div>
+   612→                  </div>
+   613→                </div>
+   614→
+   615→                {/* ============================================================
+   616→                    Author + back-to-top footer — the article closes with
+   617→                    a premium author card (the team byline, with the org
+   618→                    logo in a gold ring) and a back-to-top chip on the
+   619→                    other side (desktop) / below (mobile).
+   620→                    ROUND 28 (mobile precision): on phones the two action
+   621→                    buttons (العودة للأعلى / العودة إلى المدونة) are
+   622→                    PERFECTLY CENTERED — equal widths (flex-1), a shared
+   623→                    gap, justify-center — so neither edge carries extra
+   624→                    space; desktop keeps the direction-aware end
+   625→                    alignment.
+   626→                    ============================================================ */}
+   627→                <div className="mt-10 grid grid-cols-1 md:grid-cols-2 gap-4 md:gap-4 md:items-center">
+   628→                  <div className="flex items-center gap-3 p-4 rounded-2xl bg-gradient-to-br from-brand-50 to-cream border border-brand-100">
+   629→                    <TeamAvatar large />
+   630→                    <div className="min-w-0">
+   631→                      <div className="text-[10px] font-bold text-ink-soft uppercase tracking-wide">
+   632→                        {t.blog.publishedBy}
+   633→                      </div>
+   634→                      <div className="text-sm font-bold text-ink truncate">
+   635→                        {authorName}
+   636→                      </div>
+   637→                      <div className="text-[11px] text-ink-soft/80 truncate">
+   638→                        baladalkheir.org
+   639→                      </div>
+   640→                    </div>
+   641→                  </div>
+   642→                  <div className="flex flex-wrap items-center justify-center gap-3 md:justify-end">
+   643→                    <button
+   644→                      onClick={() =>
+   645→                        window.scrollTo({ top: 0, behavior: "smooth" })
+   646→                      }
+   647→                      className="flex-1 md:flex-none min-w-[150px] md:min-w-0 inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-white border border-brand-100 hover:border-brand-300 hover:bg-brand-50 transition text-xs font-bold text-brand-700"
+   648→                    >
+   649→                      <ArrowUp className="h-3.5 w-3.5 shrink-0" />
+   650→                      {t.blog.backToTop}
+   651→                    </button>
+   652→                    <Link
+   653→                      href="/blog"
+   654→                      className="flex-1 md:flex-none min-w-[150px] md:min-w-0 inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-ink hover:bg-ink/90 transition text-xs font-bold text-white"
+   655→                    >
+   656→                      <BackIcon className="h-3.5 w-3.5 shrink-0" />
+   657→                      {t.blog.backToBlog}
+   658→                    </Link>
+   659→                  </div>
+   660→                </div>
+   661→              </article>
+   662→            ) : null}
+   663→
+   664→            {/* ============================================================
+   665→                Related posts — premium 3-column grid with hover lift +
+   666→                image zoom. The header has the signature brand-gold
+   667→                accent bar. Hidden during loading / notFound / error.
+   668→                ============================================================ */}
+   669→            {!loading && !notFound && !error && related.length > 0 && (
+   670→              <section className="mt-16 pt-10 border-t border-brand-100">
+   671→                <h2 className="font-display font-bold text-2xl text-ink mb-6 flex items-center gap-2.5">
+   672→                  <span className="inline-block w-1.5 h-7 rounded-full bg-gradient-to-b from-brand-500 to-gold-400" />
+   673→                  {t.blog.relatedPosts}
+   674→                </h2>
+   675→                <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+   676→                  {related.map((rp) => (
+   677→                    <RelatedCard
+   678→                      key={rp.id}
+   679→                      post={rp}
+   680→                      locale={locale}
+   681→                      isRtl={isRtl}
+   682→                      t={t}
+   683→                    />
+   684→                  ))}
+   685→                </div>
+   686→              </section>
+   687→            )}
+   688→          </div>
+   689→        </main>
+   690→
+   691→        <Footer />
+   692→      </div>
+   693→
+   694→      <BackToTop />
+   695→    </>
+   696→  );
+   697→}
+   698→
+   699→// ============================================================
+   700→// Team Avatar — the public byline always shows the organization
+   701→// team, so we render the org logo in a premium gold ring instead
+   702→// of a personal photo (keeps individual authors private). The
+   703→// `large` variant is used in the footer author card.
+   704→// ============================================================
+   705→function TeamAvatar({ large = false }: { large?: boolean }) {
+   706→  const size = large ? "w-14 h-14" : "w-12 h-12";
+   707→  return (
+   708→    <span
+   709→      className={`${size} rounded-full flex-shrink-0 inline-flex items-center justify-center overflow-hidden border-2 border-white shadow-md ring-1 ring-gold-400/40 bg-white`}
+   710→    >
+   711→      <img
+   712→        decoding="async"
+   713→        src="/logo.jpeg"
+   714→        alt="شعار بلد الخير — Balad Alkheir logo"
+   715→        className="w-full h-full object-cover"
+   716→        loading="lazy"
+   717→      />
+   718→    </span>
+   719→  );
+   720→}
+   721→
+   722→// ============================================================
+   723→// Share Button — premium round icon button with brand colors per
+   724→// platform. Accessible (aria-label) + disabled-friendly.
+   725→// ============================================================
+   726→function ShareButton({
+   727→  onClick,
+   728→  label,
+   729→  icon,
+   730→  bg,
+   731→}: {
+   732→  onClick: () => void;
+   733→  label: string;
+   734→  icon: React.ReactNode;
+   735→  bg: string;
+   736→}) {
+   737→  return (
+   738→    <button
+   739→      type="button"
+   740→      onClick={onClick}
+   741→      aria-label={label}
+   742→      title={label}
+   743→      className={`inline-flex items-center justify-center w-10 h-10 rounded-xl text-white shadow-sm hover:shadow-md hover:-translate-y-0.5 transition-all duration-200 ${bg}`}
+   744→    >
+   745→      {icon}
+   746→    </button>
+   747→  );
+   748→}
+   749→
+   750→// ============================================================
+   751→// Related Post Card — premium 3-column card with hover lift +
+   752→// image zoom + a small "featured" pill on the first card. The
+   753→// read-more row sits at the bottom (flex-col → mt-auto) so all
+   754→// cards in the row align regardless of excerpt length.
+   755→// ============================================================
+   756→function RelatedCard({
+   757→  post,
+   758→  locale,
+   759→  isRtl,
+   760→  t,
+   761→}: {
+   762→  post: RelatedPost;
+   763→  locale: "ar" | "en";
+   764→  isRtl: boolean;
+   765→  t: ReturnType<typeof useLanguage>["t"];
+   766→}) {
+   767→  const title = pickLocalized(post.titleAr, post.titleEn, locale);
+   768→  const excerpt = pickLocalized(post.excerptAr, post.excerptEn, locale);
+   769→  const dateStr = post.publishedAt || "";
+   770→  const ReadMoreIcon = isRtl ? ArrowLeft : ArrowRight;
+   771→
+   772→  return (
+   773→    <Link
+   774→      href={`/blog/${post.slug}`}
+   775→      className="group bg-white rounded-2xl overflow-hidden border border-brand-50 shadow-premium hover:shadow-lg hover:-translate-y-1 transition-all duration-300 flex flex-col"
+   776→    >
+   777→      <div className="relative aspect-[16/10] overflow-hidden bg-cream">
+   778→        {post.coverImage ? (
+   779→          <BlogCover
+   780→            src={post.coverImage}
+   781→            alt={title}
+   782→            sizes="(min-width: 768px) 230px, 100vw"
+   783→            className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+   784→          />
+   785→        ) : (
+   786→          <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-brand-50 to-cream">
+   787→            <Newspaper className="h-10 w-10 text-brand-200" />
+   788→          </div>
+   789→        )}
+   790→        {/* Premium gradient overlay on the cover image */}
+   791→        <div
+   792→          className="absolute inset-0 opacity-0 group-hover:opacity-100 transition-opacity duration-300"
+   793→          style={{
+   794→            background:
+   795→              "linear-gradient(180deg, rgba(45,139,110,0) 50%, rgba(10,42,36,0.35) 100%)",
+   796→          }}
+   797→        />
+   798→      </div>
+   799→      <div className="p-5 flex-1 flex flex-col">
+   800→        {dateStr && (
+   801→          <div className="text-[11px] text-ink-soft flex items-center gap-1 mb-2 font-semibold">
+   802→            <Calendar className="h-3 w-3" />
+   803→            {formatDate(dateStr, locale)}
+   804→          </div>
+   805→        )}
+   806→        <h3 className="font-bold text-base text-ink leading-snug mb-2 line-clamp-2 group-hover:text-brand-700 transition">
+   807→          {title}
+   808→        </h3>
+   809→        {excerpt && (
+   810→          <p className="text-xs text-ink-soft leading-relaxed line-clamp-2 mb-3">
+   811→            {excerpt}
+   812→          </p>
+   813→        )}
+   814→        <span className="mt-auto inline-flex items-center gap-1 text-xs font-bold text-brand-600 group-hover:gap-2 transition-all">
+   815→          {t.blog.readMore}
+   816→          <ReadMoreIcon className="h-3.5 w-3.5" />
+   817→        </span>
+   818→      </div>
+   819→    </Link>
+   820→  );
+   821→}
+   822→
+   823→// ============================================================
+   824→// Article Skeleton — premium shimmer placeholders that mirror
+   825→// the new hero + body layout. The top block represents the hero
+   826→// (16/9-ish), the row below is the meta, and the bars are the
+   827→// article body paragraphs.
+   828→// ============================================================
+   829→function ArticleSkeleton() {
+   830→  return (
+   831→    <div className="space-y-6">
+   832→      {/* Hero skeleton */}
+   833→      <div className="aspect-[16/8] w-full rounded-3xl bg-cream-dark/50 skeleton-box" />
+   834→      {/* Meta row skeleton */}
+   835→      <div className="flex items-center gap-3 pt-2">
+   836→        <div className="w-12 h-12 rounded-full bg-cream-dark/50 skeleton-box" />
+   837→        <div className="space-y-2 flex-1">
+   838→          <div className="h-3 w-32 rounded bg-cream-dark/50 skeleton-box" />
+   839→          <div className="h-3 w-20 rounded bg-cream-dark/50 skeleton-box" />
+   840→        </div>
+   841→      </div>
+   842→      {/* Body skeletons */}
+   843→      <div className="space-y-3 pt-4">
+   844→        {[...Array(8)].map((_, i) => (
+   845→          <div
+   846→            key={i}
+   847→            className="h-4 rounded bg-cream-dark/50 skeleton-box"
+   848→            style={{ width: `${85 + Math.sin(i) * 12}%` }}
+   849→          />
+   850→        ))}
+   851→      </div>
+   852→    </div>
+   853→  );
+   854→}
+   855→

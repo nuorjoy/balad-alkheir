@@ -1,0 +1,817 @@
+     1→"use client";
+     2→
+     3→import { useEffect, useMemo, useReducer, useRef, useState } from "react";
+     4→import Link from "next/link";
+     5→import Image from "next/image";
+     6→import dynamic from "next/dynamic";
+     7→import {
+     8→  Images,
+     9→  Play,
+    10→  FolderOpen,
+    11→  ArrowDownWideNarrow,
+    12→  Search,
+    13→  X,
+    14→  ArrowRight,
+    15→  ArrowLeft,
+    16→  Loader2,
+    17→  RefreshCw,
+    18→  MapPin,
+    19→  CalendarDays,
+    20→  Tag,
+    21→  HeartHandshake,
+    22→  Sprout,
+    23→  GraduationCap,
+    24→  Users,
+    25→  Heart,
+    26→  HandHeart,
+    27→  HandHelping,
+    28→  HandCoins,
+    29→  Gift,
+    30→  BookOpen,
+    31→  School,
+    32→  Award,
+    33→  Briefcase,
+    34→  Wheat,
+    35→  Droplet,
+    36→  CloudRain,
+    37→  TreePine,
+    38→  Landmark,
+    39→  Flag,
+    40→  Globe,
+    41→  Leaf,
+    42→  Sun,
+    43→  Home,
+    44→  Hospital,
+    45→  Stethoscope,
+    46→  Shirt,
+    47→  Utensils,
+    48→  Apple,
+    49→  Carrot,
+    50→  Drama,
+    51→  Music,
+    52→  Camera,
+    53→  Film,
+    54→  Mic,
+    55→  Newspaper,
+    56→  Megaphone,
+    57→  Phone,
+    58→  Mail,
+    59→  Map,
+    60→  Compass,
+    61→  Trophy,
+    62→  Target,
+    63→  Rocket,
+    64→  Sparkles,
+    65→  Star,
+    66→  Calendar,
+    67→  Clock,
+    68→  ShieldCheck,
+    69→} from "lucide-react";
+    70→import { useLanguage } from "@/components/providers/language-provider";
+    71→import { Navbar } from "@/components/site/navbar";
+    72→import { MobileMenu } from "@/components/site/mobile-menu";
+    73→import { Footer } from "@/components/site/footer";
+    74→import { BackToTop } from "@/components/site/back-to-top";
+    75→import { Preloader } from "@/components/site/preloader";
+    76→import { Reveal } from "@/components/site/reveal";
+    77→import { useUIStore, type MediaItem } from "@/lib/store/ui-store";
+    78→import {
+    79→  BADGE_STYLES,
+    80→  FALLBACK_MEDIA,
+    81→  pickMediaLocation,
+    82→  pickMediaTitle,
+    83→  pickMediaDescription,
+    84→  getCategoryColor,
+    85→  getCategoryIcon,
+    86→  getCategoryLabel,
+    87→  type ApiMediaItem,
+    88→  type PublicMediaCategory,
+    89→} from "@/components/site/media-gallery";
+    90→import { cn } from "@/lib/utils";
+    91→
+    92→// Lazy-load the Lightbox overlay (heavy)
+    93→const Lightbox = dynamic(
+    94→  () => import("@/components/site/lightbox").then((m) => m.Lightbox),
+    95→  { ssr: false, loading: () => null }
+    96→);
+    97→
+    98→type MediaType = "PHOTO" | "VIDEO";
+    99→
+   100→// Explicit icon map (replaces the old star-import of the lucide index,
+   101→// which pulled every icon into the JS bundle and killed tree-shaking).
+   102→// Keys are the PascalCase lucide names stored in the DB `icon` column —
+   103→// the curated set mirrors the admin category icon picker (ICON_OPTIONS
+   104→// in src/app/admin/media/page.tsx) and covers the seeded defaults in
+   105→// prisma/seed.ts (HeartHandshake, Sprout, GraduationCap, Users).
+   106→const ICONS: Record<string, React.ComponentType<{ className?: string }>> = {
+   107→  Tag,
+   108→  HeartHandshake,
+   109→  Sprout,
+   110→  GraduationCap,
+   111→  Users,
+   112→  Heart,
+   113→  HandHeart,
+   114→  HandHelping,
+   115→  HandCoins,
+   116→  Gift,
+   117→  BookOpen,
+   118→  School,
+   119→  Award,
+   120→  Briefcase,
+   121→  Wheat,
+   122→  Droplet,
+   123→  CloudRain,
+   124→  TreePine,
+   125→  Landmark,
+   126→  Flag,
+   127→  Globe,
+   128→  Leaf,
+   129→  Sun,
+   130→  Home,
+   131→  Hospital,
+   132→  Stethoscope,
+   133→  Shirt,
+   134→  Utensils,
+   135→  Apple,
+   136→  Carrot,
+   137→  Drama,
+   138→  Music,
+   139→  Camera,
+   140→  Film,
+   141→  Mic,
+   142→  Newspaper,
+   143→  Megaphone,
+   144→  Phone,
+   145→  Mail,
+   146→  Map,
+   147→  Compass,
+   148→  Trophy,
+   149→  Target,
+   150→  Rocket,
+   151→  Sparkles,
+   152→  Star,
+   153→  Calendar,
+   154→  Clock,
+   155→  ShieldCheck,
+   156→};
+   157→
+   158→// Resolve an icon component by name. Falls back to Tag, then Images.
+   159→function resolveIcon(name: string): React.ComponentType<{ className?: string }> {
+   160→  return ICONS[name] || Tag || Images;
+   161→}
+   162→
+   163→// ============================================================
+   164→// Fetch reducer — avoids set-state-in-effect (lint rule)
+   165→// ============================================================
+   166→type FetchState = {
+   167→  items: ApiMediaItem[];
+   168→  total: number;
+   169→  page: number;
+   170→  loading: boolean;
+   171→  loadingMore: boolean;
+   172→  error: string | null;
+   173→};
+   174→
+   175→type FetchAction =
+   176→  | { type: "start" }
+   177→  | { type: "startMore" }
+   178→  | { type: "success"; items: ApiMediaItem[]; total: number; page: number; mode: "replace" | "append" }
+   179→  | { type: "error"; error: string };
+   180→
+   181→function fetchReducer(state: FetchState, action: FetchAction): FetchState {
+   182→  switch (action.type) {
+   183→    case "start":
+   184→      return { items: [], total: 0, page: 1, loading: true, loadingMore: false, error: null };
+   185→    case "startMore":
+   186→      return { ...state, loadingMore: true };
+   187→    case "success":
+   188→      return {
+   189→        items: action.mode === "append" ? [...state.items, ...action.items] : action.items,
+   190→        total: action.total,
+   191→        page: action.page,
+   192→        loading: false,
+   193→        loadingMore: false,
+   194→        error: null,
+   195→      };
+   196→    case "error":
+   197→      return { ...state, loading: false, loadingMore: false, error: action.error };
+   198→  }
+   199→}
+   200→
+   201→const PAGE_SIZE = 24;
+   202→
+   203→function formatDate(dateStr: string, locale: "ar" | "en"): string {
+   204→  try {
+   205→    return new Date(dateStr).toLocaleDateString(
+   206→      locale === "ar" ? "ar-SD" : "en-US",
+   207→      { year: "numeric", month: "long", day: "numeric" },
+   208→    );
+   209→  } catch {
+   210→    return "";
+   211→  }
+   212→}
+   213→
+   214→export default function GalleryPage() {
+   215→  const { t, locale, dir } = useLanguage();
+   216→  const { openLightbox } = useUIStore();
+   217→  const isRtl = dir === "rtl";
+   218→  const BackIcon = isRtl ? ArrowRight : ArrowLeft;
+   219→
+   220→  const [catFilter, setCatFilter] = useState<"all" | string>("all");
+   221→  const [typeFilter, setTypeFilter] = useState<"all" | MediaType>("all");
+   222→  const [sort, setSort] = useState<"newest" | "oldest">("newest");
+   223→  const [search, setSearch] = useState("");
+   224→  const [debouncedSearch, setDebouncedSearch] = useState("");
+   225→  const [tick, setTick] = useState(0);
+   226→  const searchTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+   227→
+   228→  // Dynamic categories — fetched once. Used for filter chips + per-item colors.
+   229→  const [categories, setCategories] = useState<PublicMediaCategory[]>([]);
+   230→  useEffect(() => {
+   231→    let active = true;
+   232→    fetch("/api/media-categories", { cache: "no-store" })
+   233→      .then((r) => r.json())
+   234→      .then((data: { items?: PublicMediaCategory[] }) => {
+   235→        if (!active) return;
+   236→        if (data.items && data.items.length > 0) setCategories(data.items);
+   237→      })
+   238→      .catch(() => {
+   239→        /* silent */
+   240→      });
+   241→    return () => {
+   242→      active = false;
+   243→    };
+   244→  }, []);
+   245→
+   246→  const [state, dispatch] = useReducer(fetchReducer, {
+   247→    items: [],
+   248→    total: 0,
+   249→    page: 1,
+   250→    loading: true,
+   251→    loadingMore: false,
+   252→    error: null,
+   253→  });
+   254→
+   255→  const onSearchChange = (val: string) => {
+   256→    setSearch(val);
+   257→    if (searchTimer.current) clearTimeout(searchTimer.current);
+   258→    searchTimer.current = setTimeout(() => {
+   259→      setDebouncedSearch(val);
+   260→    }, 350);
+   261→  };
+   262→
+   263→  const clearSearch = () => {
+   264→    setSearch("");
+   265→    setDebouncedSearch("");
+   266→  };
+   267→
+   268→  // ---------- Fetch page 1 whenever filters / search / refresh change ----------
+   269→  useEffect(() => {
+   270→    let active = true;
+   271→    dispatch({ type: "start" });
+   272→    const params = new URLSearchParams();
+   273→    params.set("page", "1");
+   274→    params.set("limit", String(PAGE_SIZE));
+   275→    params.set("sort", sort);
+   276→    if (typeFilter !== "all") params.set("type", typeFilter.toLowerCase());
+   277→    if (catFilter !== "all") params.set("category", catFilter.toLowerCase());
+   278→    if (debouncedSearch) params.set("search", debouncedSearch);
+   279→
+   280→    fetch(`/api/media?${params.toString()}&_=${tick}`, {
+   281→      cache: "no-store",
+   282→      headers: { Accept: "application/json" },
+   283→    })
+   284→      .then(async (res) => {
+   285→        if (!active) return null;
+   286→        if (!res.ok) {
+   287→          const json = await res.json().catch(() => ({}));
+   288→          throw new Error(json.error || "Failed to load");
+   289→        }
+   290→        return res.json() as Promise<{ items?: ApiMediaItem[]; total?: number; page?: number }>;
+   291→      })
+   292→      .then((json) => {
+   293→        if (!active || !json) return;
+   294→        const items = json.items || [];
+   295→        dispatch({
+   296→          type: "success",
+   297→          items: items.length > 0 ? items : FALLBACK_MEDIA,
+   298→          total: items.length > 0 ? (json.total || items.length) : FALLBACK_MEDIA.length,
+   299→          page: json.page || 1,
+   300→          mode: "replace",
+   301→        });
+   302→      })
+   303→      .catch((err: unknown) => {
+   304→        if (!active) return;
+   305→        const msg = err instanceof Error ? err.message : "Failed to load";
+   306→        dispatch({ type: "error", error: msg });
+   307→      });
+   308→    return () => {
+   309→      active = false;
+   310→    };
+   311→  }, [catFilter, typeFilter, sort, debouncedSearch, tick]);
+   312→
+   313→  const g = t.mediaGallery;
+   314→  const hasMore = state.items.length < state.total;
+   315→
+   316→  // ---------- Load more (appends next page) ----------
+   317→  const loadMore = async () => {
+   318→    if (state.loadingMore || !hasMore) return;
+   319→    dispatch({ type: "startMore" });
+   320→    const nextPage = state.page + 1;
+   321→    const params = new URLSearchParams();
+   322→    params.set("page", String(nextPage));
+   323→    params.set("limit", String(PAGE_SIZE));
+   324→    params.set("sort", sort);
+   325→    if (typeFilter !== "all") params.set("type", typeFilter.toLowerCase());
+   326→    if (catFilter !== "all") params.set("category", catFilter.toLowerCase());
+   327→    if (debouncedSearch) params.set("search", debouncedSearch);
+   328→
+   329→    try {
+   330→      const res = await fetch(`/api/media?${params.toString()}`, {
+   331→        cache: "no-store",
+   332→        headers: { Accept: "application/json" },
+   333→      });
+   334→      if (!res.ok) throw new Error("Failed to load");
+   335→      const json = (await res.json()) as { items?: ApiMediaItem[]; total?: number; page?: number };
+   336→      dispatch({
+   337→        type: "success",
+   338→        items: json.items || [],
+   339→        total: json.total || state.total,
+   340→        page: json.page || nextPage,
+   341→        mode: "append",
+   342→      });
+   343→    } catch {
+   344→      dispatch({ type: "error", error: "Failed to load" });
+   345→    }
+   346→  };
+   347→
+   348→  const clearFilters = () => {
+   349→    setCatFilter("all");
+   350→    setTypeFilter("all");
+   351→    setSort("newest");
+   352→    clearSearch();
+   353→  };
+   354→
+   355→  const hasActiveFilters =
+   356→    catFilter !== "all" ||
+   357→    typeFilter !== "all" ||
+   358→    sort !== "newest" ||
+   359→    debouncedSearch !== "";
+   360→
+   361→  const { loading, error, items, total } = state;
+   362→
+   363→  // Memoize a stable index for the masonry "every 7th item large" pattern
+   364→  const renderedItems = useMemo(() => items, [items]);
+   365→
+   366→  return (
+   367→    <>
+   368→      <Preloader />
+   369→      <Navbar />
+   370→      <MobileMenu />
+   371→
+   372→      <div className="min-h-screen flex flex-col pt-16 md:pt-20">
+   373→        {/* Hero header */}
+   374→        <section className="relative overflow-hidden">
+   375→          <div
+   376→            className="absolute inset-0"
+   377→            style={{
+   378→              background:
+   379→                "linear-gradient(135deg, #0A2A24 0%, #0F3D34 50%, #155448 100%)",
+   380→            }}
+   381→          />
+   382→          <div className="absolute inset-0 pattern-grid-dark opacity-30 pointer-events-none" />
+   383→          <div className="absolute -top-20 -right-20 w-96 h-96 bg-gold-400 rounded-full shape-blob opacity-20 pointer-events-none" />
+   384→          <div className="absolute -bottom-20 -left-20 w-80 h-80 bg-brand-400 rounded-full shape-blob opacity-25 pointer-events-none" />
+   385→
+   386→          <div className="relative max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12 md:py-16">
+   387→            <Link
+   388→              href="/"
+   389→              className="inline-flex items-center gap-2 text-white/70 hover:text-gold-300 transition font-medium text-sm mb-6 group"
+   390→            >
+   391→              <BackIcon className="h-4 w-4 group-hover:-translate-x-0.5 rtl:group-hover:translate-x-0.5 transition" />
+   392→              {t.common.backToHome}
+   393→            </Link>
+   394→
+   395→            <div className="flex items-center gap-4 mb-4">
+   396→              <div className="w-14 h-14 md:w-16 md:h-16 bg-gradient-to-br from-gold-400 to-gold-500 rounded-2xl flex items-center justify-center text-white shadow-glow flex-shrink-0">
+   397→                <Images className="h-7 w-7 md:h-8 md:w-8" />
+   398→              </div>
+   399→              <div>
+   400→                <span className="inline-block text-xs font-bold text-gold-300 bg-gold-400/10 px-3 py-1 rounded-full mb-2">
+   401→                  {g.tag}
+   402→                </span>
+   403→                <h1 className="font-display font-bold text-3xl md:text-4xl lg:text-5xl text-white leading-tight">
+   404→                  {g.pageHeroTitle}
+   405→                </h1>
+   406→              </div>
+   407→            </div>
+   408→            <p className="text-white/70 text-base md:text-lg leading-relaxed max-w-2xl">
+   409→              {g.pageHeroSubtitle}
+   410→            </p>
+   411→          </div>
+   412→        </section>
+   413→
+   414→        <main className="flex-1 py-12 md:py-16 relative overflow-hidden">
+   415→          <div className="absolute top-0 inset-inline-end-0 w-80 h-80 bg-brand-100 rounded-full shape-blob opacity-20 pointer-events-none" />
+   416→          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 relative">
+   417→            {/* Controls */}
+   418→            <div className="bg-white rounded-3xl shadow-premium border border-brand-50 p-4 md:p-6 mb-8 space-y-4">
+   419→              {/* Search */}
+   420→              <div className="relative">
+   421→                <Search
+   422→                  className={cn(
+   423→                    "absolute top-1/2 -translate-y-1/2 h-5 w-5 text-ink-soft",
+   424→                    isRtl ? "right-4" : "left-4",
+   425→                  )}
+   426→                />
+   427→                <input
+   428→                  type="text"
+   429→                  value={search}
+   430→                  onChange={(e) => onSearchChange(e.target.value)}
+   431→                  placeholder={g.searchPlaceholder}
+   432→                  className={cn(
+   433→                    "w-full bg-cream/40 border border-brand-100 rounded-xl text-ink placeholder-ink-soft/60 text-sm shadow-sm focus:border-brand-400 focus:ring-2 focus:ring-brand-100 outline-none transition py-3",
+   434→                    isRtl ? "pr-12 pl-10" : "pl-12 pr-10",
+   435→                  )}
+   436→                  aria-label={g.search}
+   437→                />
+   438→                {search && (
+   439→                  <button
+   440→                    onClick={clearSearch}
+   441→                    className={cn(
+   442→                      "absolute top-1/2 -translate-y-1/2 w-7 h-7 flex items-center justify-center rounded-full bg-ink-soft/10 hover:bg-ink-soft/20 text-ink-soft transition",
+   443→                      isRtl ? "left-3" : "right-3",
+   444→                    )}
+   445→                    aria-label={t.nav.close}
+   446→                  >
+   447→                    <X className="h-4 w-4" />
+   448→                  </button>
+   449→                )}
+   450→              </div>
+   451→
+   452→              {/* Filters row */}
+   453→              <div className="flex flex-col lg:flex-row gap-4 lg:items-center lg:justify-between">
+   454→                {/* Category filters — dynamic, with custom colors + icons */}
+   455→                <div className="flex flex-wrap items-center gap-2">
+   456→                  <span className="text-xs font-bold text-ink-soft uppercase tracking-wide me-2">
+   457→                    {g.categoryLabel}:
+   458→                  </span>
+   459→                  {/* "All" chip */}
+   460→                  <button
+   461→                    onClick={() => setCatFilter("all")}
+   462→                    className={cn(
+   463→                      "px-3 py-1.5 rounded-full text-xs font-medium border-2 transition flex items-center gap-1.5",
+   464→                      catFilter === "all"
+   465→                        ? "border-transparent text-white shadow-md"
+   466→                        : "bg-white border-brand-100 text-ink-soft hover:bg-brand-50"
+   467→                    )}
+   468→                    style={
+   469→                      catFilter === "all"
+   470→                        ? { backgroundColor: "#1E6B5C", borderColor: "#1E6B5C" }
+   471→                        : undefined
+   472→                    }
+   473→                  >
+   474→                    <Images className="h-3 w-3" />
+   475→                    {g.categoryFilters.all}
+   476→                  </button>
+   477→                  {categories.map((c) => {
+   478→                    const Icon = resolveIcon(c.icon);
+   479→                    const active = catFilter === c.name;
+   480→                    return (
+   481→                      <button
+   482→                        key={`cat-${c.name}`}
+   483→                        onClick={() => setCatFilter(c.name)}
+   484→                        className={cn(
+   485→                          "px-3 py-1.5 rounded-full text-xs font-medium border-2 transition flex items-center gap-1.5",
+   486→                          active
+   487→                            ? "border-transparent text-white shadow-md"
+   488→                            : "bg-white border-brand-100 text-ink-soft hover:bg-brand-50"
+   489→                        )}
+   490→                        style={
+   491→                          active
+   492→                            ? { backgroundColor: c.color, borderColor: c.color }
+   493→                            : undefined
+   494→                        }
+   495→                      >
+   496→                        <Icon className="h-3 w-3" />
+   497→                        {locale === "ar" ? c.nameAr : c.nameEn}
+   498→                      </button>
+   499→                    );
+   500→                  })}
+   501→                  {/* Fallback to hardcoded chips if categories haven't loaded yet */}
+   502→                  {categories.length === 0 &&
+   503→                    (
+   504→                      [
+   505→                        { key: "RELIEF", label: g.categoryFilters.relief },
+   506→                        { key: "EMPOWER", label: g.categoryFilters.empower },
+   507→                        { key: "TRAINING", label: g.categoryFilters.training },
+   508→                        { key: "PEACE", label: g.categoryFilters.peace },
+   509→                      ] as const
+   510→                    ).map((f) => (
+   511→                      <button
+   512→                        key={`cat-fb-${f.key}`}
+   513→                        onClick={() => setCatFilter(f.key)}
+   514→                        className={cn(
+   515→                          "px-3 py-1.5 rounded-full text-xs font-medium border-2 transition",
+   516→                          catFilter === f.key
+   517→                            ? "filter-btn active"
+   518→                            : "bg-white border-brand-100 text-ink-soft hover:bg-brand-50"
+   519→                        )}
+   520→                      >
+   521→                        {f.label}
+   522→                      </button>
+   523→                    ))}
+   524→                </div>
+   525→
+   526→                <div className="flex flex-wrap items-center gap-3">
+   527→                  {/* Type filters */}
+   528→                  <div className="flex items-center gap-2">
+   529→                    {(
+   530→                      [
+   531→                        { key: "all", label: g.typeFilters.all },
+   532→                        { key: "PHOTO", label: g.typeFilters.photo },
+   533→                        { key: "VIDEO", label: g.typeFilters.video },
+   534→                      ] as const
+   535→                    ).map((f) => (
+   536→                      <button
+   537→                        key={`type-${f.key}`}
+   538→                        onClick={() => setTypeFilter(f.key)}
+   539→                        className={cn(
+   540→                          "px-3 py-1.5 rounded-full text-xs font-medium border-2 transition",
+   541→                          typeFilter === f.key
+   542→                            ? "filter-btn active"
+   543→                            : "bg-white border-brand-100 text-ink-soft hover:bg-brand-50"
+   544→                        )}
+   545→                      >
+   546→                        {f.label}
+   547→                      </button>
+   548→                    ))}
+   549→                  </div>
+   550→
+   551→                  {/* Sort */}
+   552→                  <div className="flex items-center gap-2 text-sm">
+   553→                    <span className="text-ink-soft font-medium whitespace-nowrap">
+   554→                      {t.common.sort}
+   555→                    </span>
+   556→                    <div className="relative">
+   557→                      <select
+   558→                        value={sort}
+   559→                        onChange={(e) =>
+   560→                          setSort(e.target.value as "newest" | "oldest")
+   561→                        }
+   562→                        className="form-input !py-1.5 !px-3 !text-xs !w-auto appearance-none pe-8"
+   563→                        aria-label={t.common.sort}
+   564→                      >
+   565→                        <option value="newest">{t.common.newest}</option>
+   566→                        <option value="oldest">{t.common.oldest}</option>
+   567→                      </select>
+   568→                      <ArrowDownWideNarrow className="h-3.5 w-3.5 absolute top-1/2 -translate-y-1/2 end-3 text-ink-soft pointer-events-none rtl:rotate-180" />
+   569→                    </div>
+   570→                  </div>
+   571→
+   572→                  {/* Clear filters */}
+   573→                  {hasActiveFilters && (
+   574→                    <button
+   575→                      onClick={clearFilters}
+   576→                      className="text-xs font-semibold text-coral-500 hover:text-coral-600 transition flex items-center gap-1"
+   577→                    >
+   578→                      <X className="h-3 w-3" />
+   579→                      {g.clearFilters}
+   580→                    </button>
+   581→                  )}
+   582→                </div>
+   583→              </div>
+   584→            </div>
+   585→
+   586→            {/* Load More button */}
+   587→            {/* Content */}
+   588→            {loading ? (
+   589→              <GallerySkeleton />
+   590→            ) : error ? (
+   591→              <div className="bg-white rounded-3xl shadow-premium border border-brand-50 p-10 text-center">
+   592→                <p className="text-ink-soft mb-4">{t.blog.errorTitle}</p>
+   593→                <button
+   594→                  onClick={() => setTick((v) => v + 1)}
+   595→                  className="btn-primary"
+   596→                >
+   597→                  <RefreshCw className="h-4 w-4" />
+   598→                  {t.blog.errorRetry}
+   599→                </button>
+   600→              </div>
+   601→            ) : renderedItems.length === 0 ? (
+   602→              <div className="bg-white rounded-3xl shadow-premium border border-brand-50 p-12 text-center">
+   603→                <div className="w-20 h-20 rounded-3xl bg-brand-50 flex items-center justify-center mx-auto mb-5">
+   604→                  <FolderOpen className="h-10 w-10 text-brand-300" />
+   605→                </div>
+   606→                <h3 className="font-display font-bold text-xl text-ink mb-2">
+   607→                  {debouncedSearch || hasActiveFilters ? g.noResults : g.empty}
+   608→                </h3>
+   609→                <p className="text-sm text-ink-soft">{g.pageHeroSubtitle}</p>
+   610→              </div>
+   611→            ) : (
+   612→              <>
+   613→                {/* Masonry-style grid: alternating sizes for visual rhythm */}
+   614→                <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 md:gap-4 auto-rows-fr">
+   615→                  {renderedItems.map((item, idx) => {
+   616→                    const isVideo = item.type === "VIDEO";
+   617→                    const thumb = isVideo ? item.thumbnail : item.src;
+   618→                    // Make every 7th item a large feature cell
+   619→                    const isLarge = idx % 7 === 0;
+   620→                    const badgeText = isVideo
+   621→                      ? g.typeFilters.video
+   622→                      : g.typeFilters.photo;
+   623→                    const catColor = getCategoryColor(item.category, categories);
+   624→                    const catIconName = getCategoryIcon(item.category, categories);
+   625→                    const CatIcon = resolveIcon(catIconName);
+   626→                    const catLabel = getCategoryLabel(
+   627→                      item.category,
+   628→                      categories,
+   629→                      locale,
+   630→                      g.categoryFilters as unknown as Record<string, string>,
+   631→                    );
+   632→                    const localizedTitle = pickMediaTitle(item, locale);
+   633→                    const localizedLocation = pickMediaLocation(item, locale);
+   634→                    const localizedDescription = pickMediaDescription(item, locale);
+   635→
+   636→                    return (
+   637→                      <Reveal
+   638→                        key={item.id}
+   639→                        delay={Math.min(idx * 20, 200)}
+   640→                        className={cn(
+   641→                          "gallery-item rounded-2xl skeleton-box relative group cursor-pointer",
+   642→                          isLarge && "col-span-2 row-span-2 aspect-square",
+   643→                          !isLarge && "aspect-square"
+   644→                        )}
+   645→                      >
+   646→                        {thumb ? (
+   647→                          <Image
+   648→                decoding="async"
+   649→                            src={thumb}
+   650→                            alt={localizedTitle}
+   651→                            fill
+   652→                            sizes={
+   653→                              isLarge
+   654→                                ? "(max-width: 768px) 100vw, 50vw"
+   655→                                : "(max-width: 768px) 50vw, 25vw"
+   656→                            }
+   657→                            className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
+   658→                            loading="lazy"
+   659→                          />
+   660→                        ) : (
+   661→                          <div className="w-full h-full bg-cream-dark/30" />
+   662→                        )}
+   663→                        {isVideo && (
+   664→                          <div className="media-play-icon">
+   665→                            <Play className="h-6 w-6" fill="currentColor" />
+   666→                          </div>
+   667→                        )}
+   668→                        <div
+   669→                          className={`media-type-badge ${
+   670→                            isVideo ? "badge-video" : "badge-photo"
+   671→                          }`}
+   672→                        >
+   673→                          {badgeText}
+   674→                        </div>
+   675→
+   676→                        {/* Overlay with full metadata */}
+   677→                        <div className="overlay absolute inset-0 flex items-end p-4 md:p-5">
+   678→                          <div className="overlay-content text-white">
+   679→                            <span
+   680→                              className="text-xs px-3 py-1 rounded-full inline-flex items-center gap-1 mb-2"
+   681→                              style={{ backgroundColor: catColor }}
+   682→                            >
+   683→                              <CatIcon className="h-3 w-3" />
+   684→                              {catLabel}
+   685→                            </span>
+   686→                            {localizedTitle && (
+   687→                              <h3
+   688→                                className={cn(
+   689→                                  "font-display font-bold leading-tight",
+   690→                                  isLarge
+   691→                                    ? "text-xl md:text-2xl"
+   692→                                    : "text-sm md:text-base"
+   693→                                )}
+   694→                              >
+   695→                                {localizedTitle}
+   696→                              </h3>
+   697→                            )}
+   698→                            {/* Curated description preview (premium caption) */}
+   699→                            {localizedDescription && (
+   700→                              <p
+   701→                                className={cn(
+   702→                                  "text-white/75 leading-relaxed line-clamp-2 drop-shadow-sm",
+   703→                                  isLarge
+   704→                                    ? "text-xs md:text-sm max-w-md"
+   705→                                    : "text-[11px] md:text-xs"
+   706→                                )}
+   707→                              >
+   708→                                {localizedDescription}
+   709→                              </p>
+   710→                            )}
+   711→                            <div className="mt-2 space-y-1">
+   712→                              {localizedLocation && (
+   713→                                <p className="text-xs text-white/80 flex items-center gap-1">
+   714→                                  <MapPin className="h-3 w-3" />
+   715→                                  {localizedLocation}
+   716→                                </p>
+   717→                              )}
+   718→                              <p className="text-xs text-white/70 flex items-center gap-1">
+   719→                                <CalendarDays className="h-3 w-3" />
+   720→                                {formatDate(item.date, locale)}
+   721→                              </p>
+   722→                            </div>
+   723→                          </div>
+   724→                        </div>
+   725→
+   726→                        {/* Click target */}
+   727→                        <button
+   728→                          type="button"
+   729→                          aria-label={localizedTitle || catLabel}
+   730→                          className="absolute inset-0 w-full h-full cursor-pointer"
+   731→                          onClick={() => {
+   732→                            // Pass the REAL localized title fields so the
+   733→                            // lightbox displays the actual item title.
+   734→                            const mediaItem: MediaItem = {
+   735→                              id: idx,
+   736→                              type: item.type.toLowerCase() as "photo" | "video",
+   737→                              category:
+   738→                                item.category.toLowerCase() as MediaItem["category"],
+   739→                              date: new Date(item.date).getTime(),
+   740→                              src: item.src,
+   741→                              thumb: item.thumbnail || undefined,
+   742→                              title: item.title,
+   743→                              titleEn: item.titleEn,
+   744→                              description: item.description,
+   745→                              descriptionEn: item.descriptionEn,
+   746→                              location: item.location,
+   747→                              locationEn: item.locationEn,
+   748→                            };
+   749→                            openLightbox(mediaItem);
+   750→                          }}
+   751→                        />
+   752→                      </Reveal>
+   753→                    );
+   754→                  })}
+   755→                </div>
+   756→
+   757→                {/* Load More / pagination */}
+   758→                <div className="mt-12 flex flex-col items-center gap-3">
+   759→                  {state.loadingMore ? (
+   760→                    <div className="inline-flex items-center gap-2.5 px-7 py-3.5 rounded-full font-bold text-white text-base shadow-lg shadow-brand-500/30 bg-gradient-to-r from-brand-500 via-brand-600 to-gold-500 opacity-90">
+   761→                      <Loader2 className="h-5 w-5 animate-spin" />
+   762→                      <span>{t.common.loading}</span>
+   763→                    </div>
+   764→                  ) : hasMore ? (
+   765→                    <button
+   766→                      onClick={loadMore}
+   767→                      className="group inline-flex items-center gap-2.5 px-7 py-3.5 rounded-full font-bold text-white text-base shadow-lg shadow-brand-500/30 transition-all duration-300 hover:shadow-xl hover:-translate-y-0.5 bg-gradient-to-r from-brand-500 via-brand-600 to-gold-500 hover:from-brand-600 hover:via-brand-700 hover:to-gold-600"
+   768→                    >
+   769→                      <ArrowDownWideNarrow className="h-5 w-5 transition-transform group-hover:translate-y-0.5" />
+   770→                      <span>{g.loadMore}</span>
+   771→                    </button>
+   772→                  ) : (
+   773→                    <p className="text-sm text-ink-soft font-medium">
+   774→                      {g.showingAll}
+   775→                    </p>
+   776→                  )}
+   777→                </div>
+   778→              </>
+   779→            )}
+   780→          </div>
+   781→        </main>
+   782→
+   783→        <Footer />
+   784→      </div>
+   785→
+   786→      <BackToTop />
+   787→
+   788→      {/* Lazy-loaded overlay */}
+   789→      <Lightbox />
+   790→    </>
+   791→  );
+   792→}
+   793→
+   794→// ============================================================
+   795→// Loading skeleton — premium
+   796→// ============================================================
+   797→function GallerySkeleton() {
+   798→  return (
+   799→    <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 md:gap-4 auto-rows-fr">
+   800→      {Array.from({ length: 12 }).map((_, idx) => (
+   801→        <div
+   802→          key={`skeleton-${idx}`}
+   803→          className={cn(
+   804→            "rounded-2xl skeleton-box",
+   805→            idx % 7 === 0
+   806→              ? "col-span-2 row-span-2 aspect-square"
+   807→              : "aspect-square"
+   808→          )}
+   809→        />
+   810→      ))}
+   811→      <div className="col-span-full flex justify-center mt-6">
+   812→        <Loader2 className="h-6 w-6 animate-spin text-brand-500" />
+   813→      </div>
+   814→    </div>
+   815→  );
+   816→}
+   817→

@@ -1,0 +1,12 @@
+# Balad Alkheir — production reverse proxy
+# Forwards all traffic to the Next.js app (port 3000) and passes the
+# REAL client IP through (single-entry X-Forwarded-For — the app's
+# getClientIP() trusts exactly this form).
+:80 {
+	reverse_proxy localhost:3000 {
+		header_up Host {host}
+		header_up X-Forwarded-For {remote_host}
+		header_up X-Forwarded-Proto {scheme}
+		header_up X-Real-IP {remote_host}
+	}
+}

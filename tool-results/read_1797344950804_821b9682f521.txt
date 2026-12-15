@@ -1,0 +1,732 @@
+     1→"use client";
+     2→
+     3→import { useState, useEffect, useCallback } from "react";
+     4→import { useSearchParams } from "next/navigation";
+     5→import {
+     6→  Search,
+     7→  Hash,
+     8→  Check,
+     9→  Clock,
+    10→  XCircle,
+    11→  Ban,
+    12→  Loader2,
+    13→  RefreshCw,
+    14→  ArrowRight,
+    15→  ArrowLeft,
+    16→  Calendar,
+    17→  Wallet,
+    18→  Copy,
+    19→  AlertCircle,
+    20→  FileCheck2,
+    21→} from "lucide-react";
+    22→import { useLanguage } from "@/components/providers/language-provider";
+    23→import { Navbar } from "@/components/site/navbar";
+    24→import { MobileMenu } from "@/components/site/mobile-menu";
+    25→import { Footer } from "@/components/site/footer";
+    26→import { BackToTop } from "@/components/site/back-to-top";
+    27→import { toast } from "sonner";
+    28→import { cn } from "@/lib/utils";
+    29→
+    30→// ============================================================
+    31→// Public Donation Proof Tracking Page — /track?code=XXX
+    32→// ------------------------------------------------------------
+    33→// Lets a donor check the status of their submitted proof using
+    34→// the 8-char tracking code they received in the premium receipt
+    35→// after submitting a donation proof on /donate.
+    36→//
+    37→// The page is fully bilingual, premium-styled, and matches the
+    38→// site's design tokens. The donor can:
+    39→//   • Enter their code manually (8-char alnum, auto-uppercase)
+    40→//   • Or arrive via /track?code=XXX (auto-submits on load)
+    41→//   • See a premium status card with the 3-step timeline
+    42→//   • See their proof summary (first name, method, amount)
+    43→//   • See the admin's rejection note (only when REJECTED)
+    44→//   • Copy the code for their records
+    45→//   • Submit a new proof (link to /donate)
+    46→//
+    47→// The lookup hits GET /api/proofs/track?code=XXX (rate limited
+    48→// 10/min/IP, indexed, opaque 404 to prevent enumeration).
+    49→// ============================================================
+    50→
+    51→interface TimelineStep {
+    52→  key: "received" | "review" | "decision";
+    53→  state: "done" | "active" | "todo";
+    54→  label: string;
+    55→  labelEn: string;
+    56→}
+    57→
+    58→interface ProofStatus {
+    59→  trackingCode: string;
+    60→  status: "PENDING" | "REVIEWED" | "CONFIRMED" | "REJECTED" | "CANCELLED";
+    61→  donorFirstName: string;
+    62→  method: string;
+    63→  amount: string | null;
+    64→  currency: string | null;
+    65→  createdAt: string;
+    66→  reviewedAt: string | null;
+    67→  adminNote: string | null;
+    68→  timeline: TimelineStep[];
+    69→}
+    70→
+    71→interface TrackResponse {
+    72→  success?: boolean;
+    73→  proof?: ProofStatus;
+    74→  error?: string;
+    75→  remaining?: number;
+    76→}
+    77→
+    78→const CODE_LENGTH = 8;
+    79→const CODE_REGEX = /^[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{8}$/;
+    80→
+    81→export default function TrackPage() {
+    82→  const { t, locale, dir } = useLanguage();
+    83→  const isAr = locale === "ar";
+    84→  const isRtl = dir === "rtl";
+    85→  const searchParams = useSearchParams();
+    86→  const initialCode = (searchParams.get("code") || "").toUpperCase();
+    87→
+    88→  const [code, setCode] = useState(initialCode);
+    89→  const [status, setStatus] = useState<"idle" | "loading" | "found" | "notFound" | "error">(
+    90→    initialCode ? "loading" : "idle"
+    91→  );
+    92→  const [proof, setProof] = useState<ProofStatus | null>(null);
+    93→  const [errorMsg, setErrorMsg] = useState<string>("");
+    94→  const [codeCopied, setCodeCopied] = useState(false);
+    95→
+    96→  const lookup = useCallback(
+    97→    async (codeToLookup: string) => {
+    98→      if (!CODE_REGEX.test(codeToLookup)) {
+    99→        setStatus("error");
+   100→        setErrorMsg(
+   101→          isAr ? "الكود يجب أن يكون 8 أحرف من الأبجدية المسموح بها" : "Code must be 8 chars from the allowed alphabet"
+   102→        );
+   103→        return;
+   104→      }
+   105→      setStatus("loading");
+   106→      setErrorMsg("");
+   107→      try {
+   108→        const res = await fetch(
+   109→          `/api/proofs/track?code=${encodeURIComponent(codeToLookup)}`,
+   110→          { cache: "no-store" }
+   111→        );
+   112→        const data: TrackResponse = await res.json().catch(() => ({}));
+   113→        if (res.ok && data.success && data.proof) {
+   114→          setProof(data.proof);
+   115→          setStatus("found");
+   116→        } else if (res.status === 404) {
+   117→          setStatus("notFound");
+   118→          setErrorMsg(
+   119→            isAr
+   120→              ? "لم يتم العثور على إثبات بهذا الكود. تأكد من إدخال الكود بشكل صحيح."
+   121→              : "No proof found with this code. Make sure you entered it correctly."
+   122→          );
+   123→        } else if (res.status === 400) {
+   124→          setStatus("error");
+   125→          setErrorMsg(
+   126→            isAr
+   127→              ? "صيغة الكود غير صحيحة. يجب أن يكون 8 أحرف."
+   128→              : "Invalid code format. Must be 8 characters."
+   129→          );
+   130→        } else if (res.status === 429) {
+   131→          setStatus("error");
+   132→          setErrorMsg(
+   133→            isAr
+   134→              ? "محاولات كثيرة جداً. حاول مرة أخرى بعد دقيقة."
+   135→              : "Too many attempts. Try again in a minute."
+   136→          );
+   137→        } else {
+   138→          setStatus("error");
+   139→          setErrorMsg(data.error || (isAr ? "حدث خطأ" : "An error occurred"));
+   140→        }
+   141→      } catch {
+   142→        setStatus("error");
+   143→        setErrorMsg(
+   144→          isAr
+   145→            ? "تعذّر الاتصال بالخادم. تحقق من اتصالك بالإنترنت."
+   146→            : "Failed to connect to the server. Check your internet."
+   147→        );
+   148→      }
+   149→    },
+   150→    [isAr]
+   151→  );
+   152→
+   153→  // Auto-lookup when arriving via /track?code=XXX
+   154→  useEffect(() => {
+   155→    if (initialCode && CODE_REGEX.test(initialCode)) {
+   156→      lookup(initialCode);
+   157→    }
+   158→    // eslint-disable-next-line react-hooks/exhaustive-deps
+   159→  }, [initialCode]);
+   160→
+   161→  const handleSubmit = (e: React.FormEvent) => {
+   162→    e.preventDefault();
+   163→    lookup(code.toUpperCase());
+   164→  };
+   165→
+   166→  const handleCodeChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+   167→    // Auto-uppercase + filter to the SAME alphabet the API
+   168→    // accepts (no ambiguous 0/O/1/I/L). Single pass — the regex
+   169→    // matches the API's Zod regex exactly (source of truth), so
+   170→    // the client + server agree on what's allowed char-by-char
+   171→    // (the previous two-pass `[^A-Z2-9]` then `[01OIL]` filter was
+   172→    // functionally equivalent but harder to read + maintain).
+   173→    const upper = e.target.value.toUpperCase();
+   174→    const filtered = upper.replace(
+   175→      /[^ABCDEFGHJKMNPQRSTUVWXYZ23456789]/g,
+   176→      ""
+   177→    );
+   178→    setCode(filtered.slice(0, CODE_LENGTH));
+   179→  };
+   180→
+   181→  // copyCode — handles the case where the Clipboard API is
+   182→  // unavailable (HTTP context, old browsers, sandboxed iframes)
+   183→  // by falling back to the deprecated-but-functional
+   184→  // `document.execCommand("copy")` with a hidden <textarea>. The
+   185→  // final catch-all surfaces a clear "copy manually" message so
+   186→  // the donor is never left wondering why nothing happened.
+   187→  const copyCode = async () => {
+   188→    if (!proof) return;
+   189→    const text = proof.trackingCode;
+   190→    // Modern path — async Clipboard API (HTTPS-only in most browsers).
+   191→    if (navigator.clipboard?.writeText) {
+   192→      try {
+   193→        await navigator.clipboard.writeText(text);
+   194→        toast.success(isAr ? "تم نسخ الكود" : "Code copied");
+   195→        setCodeCopied(true);
+   196→        setTimeout(() => setCodeCopied(false), 2000);
+   197→        return;
+   198→      } catch {
+   199→        // Fall through to the legacy path — some browsers throw
+   200→        // even when the API exists (e.g. permissions denied).
+   201→      }
+   202→    }
+   203→    // Legacy fallback — execCommand. Works in non-HTTPS contexts
+   204→    // (older browsers, HTTP preview) and is still functional in
+   205→    // all modern engines even though it's deprecated.
+   206→    try {
+   207→      const ta = document.createElement("textarea");
+   208→      ta.value = text;
+   209→      ta.setAttribute("readonly", "");
+   210→      ta.style.position = "fixed";
+   211→      ta.style.top = "0";
+   212→      ta.style.left = "-9999px";
+   213→      document.body.appendChild(ta);
+   214→      ta.select();
+   215→      const ok = document.execCommand("copy");
+   216→      document.body.removeChild(ta);
+   217→      if (ok) {
+   218→        toast.success(isAr ? "تم نسخ الكود" : "Code copied");
+   219→        setCodeCopied(true);
+   220→        setTimeout(() => setCodeCopied(false), 2000);
+   221→        return;
+   222→      }
+   223→    } catch {
+   224→      // ignore — the final toast below tells the donor.
+   225→    }
+   226→    toast.error(
+   227→      isAr
+   228→        ? "تعذّر نسخ الكود تلقائياً — انسخه يدوياً"
+   229→        : "Couldn't copy automatically — please copy manually"
+   230→    );
+   231→  };
+   232→
+   233→  return (
+   234→    <>
+   235→      <Navbar />
+   236→      <MobileMenu />
+   237→
+   238→      <div className="min-h-screen flex flex-col pt-16 md:pt-20">
+   239→        {/* ============================================================
+   240→            PREMIUM HERO HEADER (Task 26 — Job C) — large gradient
+   241→            background (brand → gold) with a subtle pattern overlay,
+   242→            a Search icon in a white circle, a large bold bilingual
+   243→            heading, and a lighter-weight subtitle. Mirrors the
+   244→            donate page's hero so the donor feels continuity: both
+   245→            pages deal with the SAME donation tracking flow.
+   246→            ============================================================ */}
+   247→        <section className="relative overflow-hidden">
+   248→          <div
+   249→            className="absolute inset-0"
+   250→            style={{
+   251→              background:
+   252→                "linear-gradient(135deg, #0A2A24 0%, #0F3D34 45%, #155448 75%, #1E6B5C 100%)",
+   253→            }}
+   254→          />
+   255→          <div className="absolute inset-0 pattern-grid-dark opacity-30 pointer-events-none" />
+   256→          <div className="absolute -top-24 -right-24 w-96 h-96 bg-gold-400 rounded-full shape-blob opacity-25 pointer-events-none" />
+   257→          <div className="absolute -bottom-24 -left-24 w-80 h-80 bg-brand-400 rounded-full shape-blob opacity-30 pointer-events-none" />
+   258→
+   259→          <div className="relative max-w-2xl mx-auto px-4 sm:px-6 lg:px-8 py-12 md:py-16 text-center">
+   260→            {/* Search icon in a white circle */}
+   261→            <div className="w-20 h-20 md:w-24 md:h-24 rounded-full bg-white/15 backdrop-blur-sm flex items-center justify-center mx-auto mb-5 shadow-glow ring-4 ring-white/10">
+   262→              <div className="w-14 h-14 md:w-16 md:h-16 rounded-full bg-gradient-to-br from-gold-400 to-gold-500 flex items-center justify-center shadow-lg">
+   263→                <Search className="h-7 w-7 md:h-8 md:w-8 text-white" strokeWidth={2.5} />
+   264→              </div>
+   265→            </div>
+   266→
+   267→            {/* Bilingual heading + subtitle */}
+   268→            <h1 className="font-display font-bold text-3xl md:text-4xl lg:text-5xl text-white leading-tight mb-3">
+   269→              {isAr ? "تتبع حالة تبرعك" : "Track Your Donation"}
+   270→            </h1>
+   271→            <p className="text-white/75 text-sm md:text-base leading-relaxed max-w-xl mx-auto">
+   272→              {isAr
+   273→                ? "أدخل كود المتابعة الذي حصلت عليه بعد إرسال إثبات التبرع لمعرفة الحالة الحالية."
+   274→                : "Enter the tracking code you received after submitting your donation proof to check its current status."}
+   275→            </p>
+   276→          </div>
+   277→        </section>
+   278→
+   279→        <main className="flex-1 py-10 md:py-14 relative overflow-hidden">
+   280→          {/* Decorative blobs */}
+   281→          <div className="absolute top-0 inset-inline-end-0 w-80 h-80 bg-brand-100 rounded-full shape-blob opacity-20 pointer-events-none" />
+   282→          <div className="absolute bottom-0 inset-inline-start-0 w-72 h-72 bg-gold-100 rounded-full shape-blob opacity-20 pointer-events-none" />
+   283→
+   284→          <div className="max-w-2xl mx-auto px-4 sm:px-6 lg:px-8 relative">
+   285→            {/* Search form */}
+   286→            <form
+   287→              onSubmit={handleSubmit}
+   288→              className="bg-white rounded-3xl shadow-premium border border-brand-50 p-6 md:p-8 mb-6 -mt-8 md:-mt-12 relative z-10"
+   289→            >
+   290→              <label
+   291→                htmlFor="tracking-code"
+   292→                className="block text-xs lg:text-sm font-bold text-ink-soft mb-2"
+   293→              >
+   294→                {isAr ? "كود المتابعة" : "Tracking Code"}
+   295→              </label>
+   296→              <div className="flex items-stretch gap-2">
+   297→                <div className="flex-1 relative">
+   298→                  <Hash className="absolute top-1/2 -translate-y-1/2 h-5 w-5 text-ink-soft ltr:left-4 rtl:right-4 pointer-events-none" />
+   299→                  <input
+   300→                    id="tracking-code"
+   301→                    type="text"
+   302→                    value={code}
+   303→                    onChange={handleCodeChange}
+   304→                    placeholder="ABCDEFGH"
+   305→                    maxLength={CODE_LENGTH}
+   306→                    autoComplete="off"
+   307→                    autoCapitalize="characters"
+   308→                    spellCheck={false}
+   309→                    dir="ltr"
+   310→                    className="w-full h-14 lg:h-16 bg-cream border-2 border-brand-100 rounded-xl ltr:pl-12 rtl:pr-12 ltr:pr-4 rtl:pl-4 font-mono text-xl lg:text-2xl font-black text-brand-800 tracking-[0.25em] text-center outline-none focus:border-brand-500 focus:ring-2 focus:ring-brand-200 transition placeholder:text-ink-soft/30 placeholder:tracking-widest placeholder:font-bold"
+   311→                    aria-label={isAr ? "كود المتابعة" : "Tracking code"}
+   312→                    required
+   313→                  />
+   314→                </div>
+   315→                <button
+   316→                  type="submit"
+   317→                  disabled={code.length !== CODE_LENGTH || status === "loading"}
+   318→                  className="px-5 lg:px-6 rounded-xl bg-gradient-to-l from-brand-500 to-brand-600 text-white font-bold text-sm hover:from-brand-600 hover:to-brand-700 transition shadow-md disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-2"
+   319→                >
+   320→                  {status === "loading" ? (
+   321→                    <Loader2 className="h-5 w-5 animate-spin" />
+   322→                  ) : (
+   323→                    <Search className="h-5 w-5" />
+   324→                  )}
+   325→                  <span className="hidden sm:inline">
+   326→                    {isAr ? "تتبع" : "Track"}
+   327→                  </span>
+   328→                </button>
+   329→              </div>
+   330→            </form>
+   331→
+   332→            {/* Loading state — premium with fade-in */}
+   333→            {status === "loading" && (
+   334→              <div className="bg-white rounded-3xl shadow-premium border border-brand-50 p-14 text-center animate-methods-fade">
+   335→                <div className="w-20 h-20 rounded-full bg-gradient-to-br from-brand-50 to-gold-50 flex items-center justify-center mx-auto mb-5">
+   336→                  <Loader2 className="h-10 w-10 animate-spin text-brand-500" strokeWidth={2} />
+   337→                </div>
+   338→                <h2 className="font-display font-bold text-base text-ink mb-1">
+   339→                  {isAr ? "جاري البحث عن إثباتك..." : "Looking up your proof..."}
+   340→                </h2>
+   341→                <p className="text-xs text-ink-soft">
+   342→                  {isAr
+   343→                    ? "لحظة من فضلك، نتحقق من قاعدة البيانات"
+   344→                    : "Just a moment — verifying against our records"}
+   345→                </p>
+   346→              </div>
+   347→            )}
+   348→
+   349→            {/* Not found / error — premium with fade-in */}
+   350→            {(status === "notFound" || status === "error") && (
+   351→              <div className="bg-white rounded-3xl shadow-premium border border-coral-400/30 p-10 text-center animate-methods-fade">
+   352→                <div className="w-20 h-20 rounded-2xl bg-gradient-to-br from-coral-400/15 to-coral-400/5 flex items-center justify-center mx-auto mb-5 ring-4 ring-coral-400/5">
+   353→                  <AlertCircle className="h-10 w-10 text-coral-500" strokeWidth={1.75} />
+   354→                </div>
+   355→                <h2 className="font-display font-bold text-xl text-ink mb-2">
+   356→                  {status === "notFound"
+   357→                    ? isAr
+   358→                      ? "لم يتم العثور على الإثبات"
+   359→                      : "Proof Not Found"
+   360→                    : isAr
+   361→                      ? "تعذّر البحث"
+   362→                      : "Lookup Failed"}
+   363→                </h2>
+   364→                <p className="text-sm text-ink-soft mb-6 max-w-md mx-auto leading-relaxed">
+   365→                  {errorMsg}
+   366→                </p>
+   367→                <button
+   368→                  onClick={() => {
+   369→                    setCode("");
+   370→                    setStatus("idle");
+   371→                    setErrorMsg("");
+   372→                  }}
+   373→                  className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-gradient-to-l from-brand-500 to-brand-600 text-white text-sm font-bold hover:from-brand-600 hover:to-brand-700 transition shadow-md"
+   374→                >
+   375→                  <RefreshCw className="h-4 w-4" />
+   376→                  {isAr ? "محاولة مرة أخرى" : "Try again"}
+   377→                </button>
+   378→              </div>
+   379→            )}
+   380→
+   381→            {/* Found — premium status card */}
+   382→            {status === "found" && proof && (
+   383→              <div className="space-y-4 animate-methods-fade">
+   384→                {/* Status header — premium: larger, more breathing room,
+   385→                    larger status chip with icon, prominent tracking
+   386→                    code badge. */}
+   387→                <div
+   388→                  className="rounded-3xl overflow-hidden shadow-premium border border-brand-100"
+   389→                >
+   390→                  <div
+   391→                    className={cn(
+   392→                      "px-6 md:px-8 py-6 md:py-7 flex items-center justify-between gap-4",
+   393→                      getStatusBg(proof.status)
+   394→                    )}
+   395→                  >
+   396→                    <div className="flex items-center gap-3 md:gap-4 min-w-0">
+   397→                      <div className={cn("w-14 h-14 md:w-16 md:h-16 rounded-2xl flex items-center justify-center flex-shrink-0 shadow-md ring-4 ring-white/40", getStatusIconBg(proof.status))}>
+   398→                        {getStatusIcon(proof.status)}
+   399→                      </div>
+   400→                      <div className="min-w-0">
+   401→                        <div className={cn("text-[11px] md:text-xs font-bold tracking-wide uppercase", getStatusSubText(proof.status))}>
+   402→                          {isAr ? "الحالة الحالية" : "Current Status"}
+   403→                        </div>
+   404→                        <div className={cn("font-display font-bold text-xl md:text-2xl leading-tight mt-0.5", getStatusText(proof.status))}>
+   405→                          {getStatusLabel(proof.status, isAr)}
+   406→                        </div>
+   407→                      </div>
+   408→                    </div>
+   409→                    {/* Tracking code badge (always visible) */}
+   410→                    <div className="text-end flex-shrink-0">
+   411→                      <div className="text-[10px] md:text-[11px] text-ink-soft/70 font-bold tracking-wide uppercase">
+   412→                        {isAr ? "الكود" : "Code"}
+   413→                      </div>
+   414→                      <div className="font-mono text-base md:text-lg font-black text-brand-800 tracking-[0.15em] mt-0.5 px-2 py-1 rounded-lg bg-white/70 border border-brand-100 inline-block" dir="ltr">
+   415→                        {proof.trackingCode}
+   416→                      </div>
+   417→                    </div>
+   418→                  </div>
+   419→
+   420→                  {/* Proof summary — premium 2-col grid with subtle dividers */}
+   421→                  <div className="p-6 md:p-8 bg-white">
+   422→                    <p className="text-[11px] font-bold text-ink-soft uppercase tracking-wide mb-3 flex items-center gap-1.5">
+   423→                      <FileCheck2 className="h-3.5 w-3.5 text-brand-500" />
+   424→                      {isAr ? "تفاصيل الإثبات" : "Proof Details"}
+   425→                    </p>
+   426→                    <div className="grid grid-cols-2 gap-3 mb-6">
+   427→                      <div className="p-3.5 rounded-xl bg-cream/60 border border-brand-50 hover:border-brand-100 transition">
+   428→                        <p className="text-[10px] font-bold text-ink-soft uppercase tracking-wide mb-1">
+   429→                          {isAr ? "الاسم" : "Name"}
+   430→                        </p>
+   431→                        <p className="text-sm font-bold text-ink truncate">
+   432→                          {proof.donorFirstName}
+   433→                        </p>
+   434→                      </div>
+   435→                      <div className="p-3.5 rounded-xl bg-cream/60 border border-brand-50 hover:border-brand-100 transition">
+   436→                        <p className="text-[10px] font-bold text-ink-soft uppercase tracking-wide mb-1 flex items-center gap-1">
+   437→                          <Wallet className="h-3 w-3" />
+   438→                          {isAr ? "الوسيلة" : "Method"}
+   439→                        </p>
+   440→                        <p className="text-sm font-bold text-ink truncate">
+   441→                          {proof.method}
+   442→                        </p>
+   443→                      </div>
+   444→                      {proof.amount && (
+   445→                        <div className="p-3.5 rounded-xl bg-gold-50 border border-gold-100 hover:border-gold-200 transition">
+   446→                          <p className="text-[10px] font-bold text-gold-700 uppercase tracking-wide mb-1">
+   447→                            {isAr ? "المبلغ" : "Amount"}
+   448→                          </p>
+   449→                          <p className="text-sm font-bold text-gold-800 tabular-nums" dir="ltr">
+   450→                            {proof.amount}
+   451→                          </p>
+   452→                        </div>
+   453→                      )}
+   454→                      <div className={cn("p-3.5 rounded-xl bg-cream/60 border border-brand-50 hover:border-brand-100 transition", !proof.amount && "col-span-2")}>
+   455→                        <p className="text-[10px] font-bold text-ink-soft uppercase tracking-wide mb-1 flex items-center gap-1">
+   456→                          <Calendar className="h-3 w-3" />
+   457→                          {isAr ? "تاريخ الإرسال" : "Submitted"}
+   458→                        </p>
+   459→                        <p className="text-sm font-bold text-ink" dir={isRtl ? "rtl" : "ltr"}>
+   460→                          {new Date(proof.createdAt).toLocaleDateString(
+   461→                            isAr ? "ar-SD" : "en-GB",
+   462→                            { year: "numeric", month: "short", day: "numeric" }
+   463→                          )}
+   464→                        </p>
+   465→                      </div>
+   466→                    </div>
+   467→
+   468→                    {/* Rejection note (only when REJECTED) — premium */}
+   469→                    {proof.status === "REJECTED" && proof.adminNote && (
+   470→                      <div className="p-4 md:p-5 rounded-2xl bg-gradient-to-br from-coral-400/10 to-coral-400/5 border border-coral-400/30 mb-6">
+   471→                        <p className="text-[11px] font-bold text-coral-700 uppercase tracking-wide mb-2 flex items-center gap-1.5">
+   472→                          <AlertCircle className="h-3.5 w-3.5" />
+   473→                          {isAr ? "ملاحظة من المراجع" : "Reviewer Note"}
+   474→                        </p>
+   475→                        <p className="text-sm text-ink leading-relaxed whitespace-pre-wrap">
+   476→                          {proof.adminNote}
+   477→                        </p>
+   478→                      </div>
+   479→                    )}
+   480→
+   481→                    {/* Premium 3-step timeline — larger polished seals
+   482→                        (done=brand gradient, active=gold gradient
+   483→                        with pulse, todo=neutral). */}
+   484→                    <div className="mb-6">
+   485→                      <p className="text-xs font-bold text-ink-soft mb-4 uppercase tracking-wide flex items-center gap-1.5">
+   486→                        <Clock className="h-3.5 w-3.5 text-gold-500" />
+   487→                        {isAr ? "مراحل المراجعة" : "Review Stages"}
+   488→                      </p>
+   489→                      <div className="relative">
+   490→                        {/* Connecting rail */}
+   491→                        <span
+   492→                          aria-hidden
+   493→                          className="absolute top-6 bottom-6 start-[21px] w-0.5 rounded-full bg-brand-100/80"
+   494→                        />
+   495→                        <ol className="space-y-4">
+   496→                          {proof.timeline.map((step) => (
+   497→                            <li key={step.key} className="relative flex items-start gap-3.5">
+   498→                              <span
+   499→                                className={cn(
+   500→                                  "relative z-10 w-11 h-11 rounded-full flex items-center justify-center flex-shrink-0",
+   501→                                  step.state === "done" &&
+   502→                                    "bg-gradient-to-br from-brand-500 to-brand-700 text-white shadow-[0_4px_14px_-6px_rgba(30,107,92,0.55)] ring-4 ring-brand-50",
+   503→                                  step.state === "active" &&
+   504→                                    "bg-gradient-to-br from-gold-400 to-gold-500 text-white shadow-[0_4px_14px_-6px_rgba(232,153,71,0.55)] ring-4 ring-gold-50 animate-pulse",
+   505→                                  step.state === "todo" &&
+   506→                                    "bg-white border-2 border-brand-100 text-ink-soft ring-4 ring-white"
+   507→                                )}
+   508→                              >
+   509→                                {step.state === "done" ? (
+   510→                                  <Check className="h-5 w-5" strokeWidth={3} />
+   511→                                ) : step.state === "active" ? (
+   512→                                  <Loader2 className="h-5 w-5 animate-spin" />
+   513→                                ) : (
+   514→                                  <Clock className="h-5 w-5" />
+   515→                                )}
+   516→                              </span>
+   517→                              <div className="min-w-0 pt-2">
+   518→                                <div className="flex items-center gap-2 flex-wrap">
+   519→                                  <span className="text-sm font-bold text-ink">
+   520→                                    {isAr ? step.label : step.labelEn}
+   521→                                  </span>
+   522→                                  {step.state === "done" && (
+   523→                                    <span className="text-[10px] font-bold text-brand-700 bg-brand-50 border border-brand-100 rounded-full px-2.5 py-0.5">
+   524→                                      {isAr ? "تم" : "Done"}
+   525→                                    </span>
+   526→                                  )}
+   527→                                  {step.state === "active" && (
+   528→                                    <span className="text-[10px] font-bold text-gold-700 bg-gold-50 border border-gold-100 rounded-full px-2.5 py-0.5 animate-pulse">
+   529→                                      {isAr ? "جارٍ" : "Active"}
+   530→                                    </span>
+   531→                                  )}
+   532→                                </div>
+   533→                              </div>
+   534→                            </li>
+   535→                          ))}
+   536→                        </ol>
+   537→                      </div>
+   538→                    </div>
+   539→
+   540→                    {/* Action row */}
+   541→                    <div className="flex flex-col sm:flex-row gap-2.5 pt-3 border-t border-brand-100">
+   542→                      <button
+   543→                        onClick={copyCode}
+   544→                        className="flex-1 inline-flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-white border border-brand-200 text-xs font-bold text-brand-700 hover:bg-brand-50 transition"
+   545→                      >
+   546→                        {codeCopied ? (
+   547→                          <>
+   548→                            <Check className="h-3.5 w-3.5" />
+   549→                            {isAr ? "تم النسخ" : "Copied"}
+   550→                          </>
+   551→                        ) : (
+   552→                          <>
+   553→                            <Copy className="h-3.5 w-3.5" />
+   554→                            {isAr ? "نسخ الكود" : "Copy code"}
+   555→                          </>
+   556→                        )}
+   557→                      </button>
+   558→                      <a
+   559→                        href="/donate"
+   560→                        className="flex-1 inline-flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-gradient-to-l from-brand-500 to-brand-600 text-xs font-bold text-white hover:from-brand-600 hover:to-brand-700 transition shadow-sm"
+   561→                      >
+   562→                        <FileCheck2 className="h-3.5 w-3.5" />
+   563→                        {isAr ? "إرسال إثبات جديد" : "Submit new proof"}
+   564→                      </a>
+   565→                    </div>
+   566→                  </div>
+   567→                </div>
+   568→              </div>
+   569→            )}
+   570→
+   571→            {/* Idle state — helpful info, premium with gradient
+   572→                numbered circles + CTA at the end */}
+   573→            {status === "idle" && (
+   574→              <div className="bg-white rounded-3xl shadow-premium border border-brand-50 p-6 md:p-8 animate-methods-fade">
+   575→                <h2 className="font-display font-bold text-lg md:text-xl text-ink mb-5 flex items-center gap-2.5">
+   576→                  <span className="inline-block w-1.5 h-6 rounded-full bg-gradient-to-b from-brand-500 to-gold-400" />
+   577→                  {isAr ? "كيف أحصل على كود المتابعة؟" : "How do I get a tracking code?"}
+   578→                </h2>
+   579→                <ol className="space-y-4 mb-6">
+   580→                  <li className="flex items-start gap-3.5">
+   581→                    <span className="flex-shrink-0 w-9 h-9 rounded-full bg-gradient-to-br from-brand-500 to-brand-700 text-white text-sm font-bold flex items-center justify-center shadow-md ring-4 ring-brand-50">
+   582→                      1
+   583→                    </span>
+   584→                    <p className="text-sm text-ink-soft leading-relaxed pt-1.5">
+   585→                      {isAr
+   586→                        ? "اذهب إلى صفحة التبرع واختر وسيلة التبرع المناسبة."
+   587→                        : "Go to the donate page and choose your preferred donation method."}
+   588→                    </p>
+   589→                  </li>
+   590→                  <li className="flex items-start gap-3.5">
+   591→                    <span className="flex-shrink-0 w-9 h-9 rounded-full bg-gradient-to-br from-brand-500 to-brand-700 text-white text-sm font-bold flex items-center justify-center shadow-md ring-4 ring-brand-50">
+   592→                      2
+   593→                    </span>
+   594→                    <p className="text-sm text-ink-soft leading-relaxed pt-1.5">
+   595→                      {isAr
+   596→                        ? "بعد إتمام التحويل، اضغط «إرسال إثبات التبرع» واملأ النموذج."
+   597→                        : "After completing the transfer, click \"Send donation proof\" and fill out the form."}
+   598→                    </p>
+   599→                  </li>
+   600→                  <li className="flex items-start gap-3.5">
+   601→                    <span className="flex-shrink-0 w-9 h-9 rounded-full bg-gradient-to-br from-gold-400 to-gold-500 text-white text-sm font-bold flex items-center justify-center shadow-md ring-4 ring-gold-50">
+   602→                      3
+   603→                    </span>
+   604→                    <p className="text-sm text-ink-soft leading-relaxed pt-1.5">
+   605→                      {isAr
+   606→                        ? "بعد الإرسال، ستحصل على كود متابعة من 8 أحرف — احتفظ به."
+   607→                        : "After submission, you'll receive an 8-char tracking code — keep it safe."}
+   608→                    </p>
+   609→                  </li>
+   610→                  <li className="flex items-start gap-3.5">
+   611→                    <span className="flex-shrink-0 w-9 h-9 rounded-full bg-gradient-to-br from-gold-400 to-gold-500 text-white text-sm font-bold flex items-center justify-center shadow-md ring-4 ring-gold-50">
+   612→                      4
+   613→                    </span>
+   614→                    <p className="text-sm text-ink-soft leading-relaxed pt-1.5">
+   615→                      {isAr
+   616→                        ? "عد إلى هذه الصفحة لاحقاً، أدخل الكود وتابع حالة تبرعك."
+   617→                        : "Return to this page later, enter the code, and track your donation status."}
+   618→                    </p>
+   619→                  </li>
+   620→                </ol>
+   621→                <div className="pt-5 border-t border-brand-100">
+   622→                  <a
+   623→                    href="/donate"
+   624→                    className="inline-flex items-center gap-2 px-6 py-3.5 rounded-xl bg-gradient-to-l from-brand-500 to-brand-600 text-white text-sm font-bold hover:from-brand-600 hover:to-brand-700 transition shadow-md"
+   625→                  >
+   626→                    <FileCheck2 className="h-4 w-4" />
+   627→                    {isAr ? "اذهب إلى صفحة التبرع" : "Go to donate page"}
+   628→                    {isRtl ? <ArrowLeft className="h-4 w-4" /> : <ArrowRight className="h-4 w-4" />}
+   629→                  </a>
+   630→                </div>
+   631→              </div>
+   632→            )}
+   633→          </div>
+   634→        </main>
+   635→
+   636→        <Footer />
+   637→      </div>
+   638→
+   639→      <BackToTop />
+   640→    </>
+   641→  );
+   642→}
+   643→
+   644→// ============================================================
+   645→// Status helpers — bilingual labels + Tailwind classes per status
+   646→// ============================================================
+   647→function getStatusLabel(status: string, isAr: boolean): string {
+   648→  const map: Record<string, { ar: string; en: string }> = {
+   649→    PENDING: { ar: "قيد الانتظار", en: "Pending" },
+   650→    REVIEWED: { ar: "قيد المراجعة", en: "Under Review" },
+   651→    CONFIRMED: { ar: "تم التأكيد", en: "Confirmed" },
+   652→    REJECTED: { ar: "مرفوض", en: "Rejected" },
+   653→    CANCELLED: { ar: "ملغي", en: "Cancelled" },
+   654→  };
+   655→  return map[status] ? (isAr ? map[status].ar : map[status].en) : status;
+   656→}
+   657→
+   658→function getStatusBg(status: string): string {
+   659→  switch (status) {
+   660→    case "CONFIRMED":
+   661→      return "bg-gradient-to-r from-brand-50 to-brand-100/50";
+   662→    case "REJECTED":
+   663→      return "bg-gradient-to-r from-coral-400/10 to-coral-400/5";
+   664→    case "CANCELLED":
+   665→      return "bg-gradient-to-r from-slate-100 to-slate-50";
+   666→    case "REVIEWED":
+   667→      return "bg-gradient-to-r from-gold-50 to-gold-100/50";
+   668→    default:
+   669→      return "bg-gradient-to-r from-cream to-brand-50/50";
+   670→  }
+   671→}
+   672→
+   673→function getStatusIconBg(status: string): string {
+   674→  switch (status) {
+   675→    case "CONFIRMED":
+   676→      return "bg-gradient-to-br from-brand-500 to-brand-700 text-white";
+   677→    case "REJECTED":
+   678→      return "bg-gradient-to-br from-coral-500 to-coral-600 text-white";
+   679→    case "CANCELLED":
+   680→      return "bg-gradient-to-br from-slate-400 to-slate-500 text-white";
+   681→    case "REVIEWED":
+   682→      return "bg-gradient-to-br from-gold-400 to-gold-500 text-white";
+   683→    default:
+   684→      return "bg-gradient-to-br from-cream-dark to-cream text-ink-soft";
+   685→  }
+   686→}
+   687→
+   688→function getStatusIcon(status: string): React.ReactNode {
+   689→  switch (status) {
+   690→    case "CONFIRMED":
+   691→      return <Check className="h-6 w-6" strokeWidth={2.5} />;
+   692→    case "REJECTED":
+   693→      return <XCircle className="h-6 w-6" strokeWidth={2.5} />;
+   694→    case "CANCELLED":
+   695→      return <Ban className="h-6 w-6" strokeWidth={2.5} />;
+   696→    case "REVIEWED":
+   697→      return <Loader2 className="h-6 w-6" />;
+   698→    default:
+   699→      return <Clock className="h-6 w-6" strokeWidth={2.5} />;
+   700→  }
+   701→}
+   702→
+   703→function getStatusText(status: string): string {
+   704→  switch (status) {
+   705→    case "CONFIRMED":
+   706→      return "text-brand-700";
+   707→    case "REJECTED":
+   708→      return "text-coral-700";
+   709→    case "CANCELLED":
+   710→      return "text-slate-600";
+   711→    case "REVIEWED":
+   712→      return "text-gold-700";
+   713→    default:
+   714→      return "text-ink-soft";
+   715→  }
+   716→}
+   717→
+   718→function getStatusSubText(status: string): string {
+   719→  switch (status) {
+   720→    case "CONFIRMED":
+   721→      return "text-brand-600";
+   722→    case "REJECTED":
+   723→      return "text-coral-600";
+   724→    case "CANCELLED":
+   725→      return "text-slate-500";
+   726→    case "REVIEWED":
+   727→      return "text-gold-600";
+   728→    default:
+   729→      return "text-ink-soft/70";
+   730→  }
+   731→}
+   732→
