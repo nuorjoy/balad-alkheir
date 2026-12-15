@@ -6,7 +6,10 @@ const SITE_URL =
   "https://baladalkheir.org";
 
 const nextConfig: NextConfig = {
-  output: "standalone",
+  // OUTPUT: standalone for self-hosted (bun .next/standalone/server.js).
+  // On Vercel the standalone output breaks Vercel's trace-file collection
+  // (ENOENT .next/next-server.js.nft.json) — leave it unset there.
+  output: process.env.VERCEL === "1" ? undefined : "standalone",
   reactStrictMode: true,
   // SERVERLESS (Vercel): trace the SQLite database + Prisma schema into
   // the serverless bundle so the app boots with its seeded content.

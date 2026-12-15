@@ -1,0 +1,13 @@
+# Never ship local secrets / ephemeral artifacts to Vercel builds.
+# All runtime configuration comes from Vercel Environment Variables.
+.env
+.env.*
+!.env.example
+db/*.db-shm
+db/*.db-wal
+.integrity-key
+.integrity-manifest.json
+dev.log
+server.log
+*.log
+.DS_Store
